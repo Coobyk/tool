@@ -1,0 +1,259 @@
+namespace tool
+
+/// A user-facing failure. `main` prints the message and exits non-zero.
+pub enum ToolError {
+    Message { text: str }
+}
+
+@derive(std.Json)
+pub struct Asset {
+    pub name: str
+    @std.Json(rename: "browser_download_url")
+    pub url: str
+    pub size: u64
+}
+
+@derive(std.Json)
+pub struct Release {
+    @std.Json(rename: "tag_name")
+    pub tag: str
+    @std.Json(rename: "html_url")
+    pub html_url: str
+    pub assets: Vec<tool.Asset>
+}
+
+pub struct Platform {
+    pub os: str
+    pub arch: str
+}
+
+@derive(std.Json)
+pub struct PackageState {
+    pub name: str
+    pub repo: str
+    pub current: str
+    pub versions: Vec<str>
+    pub binary: str
+}
+
+@derive(std.Json)
+pub struct State {
+    pub packages: Vec<tool.PackageState>
+}
+
+pub fn empty_state() -> tool.State {
+    tool.State { packages: [] }
+}
+
+pub fn target_platform() -> tool.Platform needs { std.sys.Env } {
+    let os = match std.os.target() {
+        .Linux => "linux",
+        .MacOs => "macos",
+        .Windows => "windows",
+        .Wasm => "wasm",
+    }
+    let arch = match std.os.host_arch() {
+        .Some(.X86_64) => "x86_64",
+        .Some(.Aarch64) => "aarch64",
+        .None => "",
+    }
+    tool.Platform { os: os, arch: arch }
+}
+
+pub fn parse_repo(spec: str, default_owner: Option<str>) -> (str, str) fails { tool.ToolError } {
+    let parts = spec.split("/")
+    if parts.len() == 2 && !parts[0].is_empty() && !parts[1].is_empty() {
+        return (parts[0].clone(), parts[1].clone())
+    }
+    if parts.len() == 1 && !parts[0].is_empty() {
+        if default_owner is .Some(owner) {
+            return (owner.clone(), parts[0].clone())
+        }
+        fail tool.ToolError.Message { text: "use owner/repo, or set TOOL_GITHUB_OWNER to install a bare repo name" }
+    }
+    fail tool.ToolError.Message { text: "invalid package '$spec': expected owner/repo" }
+}
+
+pub fn valid_package_name(name: str) -> bool {
+    !name.is_empty() && !name.contains("/") && !name.contains("\\") && name != "." && name != ".."
+}
+
+pub fn version_dir_name(version: str) -> str {
+    version.replace("/", "_").replace("\\", "_")
+}
+
+fn ascii_contains(haystack: str, needle: str) -> bool {
+    haystack.contains(needle)
+}
+
+fn is_checksum_asset(name: str) -> bool {
+    let lower = std.text.lower(name)
+    lower.ends_with(".sha256") || lower.ends_with(".sha512") || lower.ends_with(".sig") ||
+    lower.ends_with(".asc") || lower.contains("sha256sum") || lower.contains("checksum")
+}
+
+fn asset_os_score(name: str, os: str) -> u64 {
+    let lower = std.text.lower(name)
+    if os == "linux" && ascii_contains(lower, "linux") {
+        1
+    } else if os == "macos" &&
+        (ascii_contains(lower, "macos") || ascii_contains(lower, "darwin") || ascii_contains(lower, "osx")) {
+        1
+    } else if os == "windows" &&
+        (ascii_contains(lower, "windows") || ascii_contains(lower, "win64") || ascii_contains(lower, "win32")) {
+        1
+    } else {
+        0
+    }
+}
+
+fn asset_arch_score(name: str, arch: str) -> u64 {
+    let lower = std.text.lower(name)
+    if arch == "x86_64" {
+        if ascii_contains(lower, "x86_64") || ascii_contains(lower, "x86-64") ||
+            ascii_contains(lower, "amd64") || ascii_contains(lower, "x64") {
+            1
+        } else {
+            0
+        }
+    } else if arch == "aarch64" {
+        if ascii_contains(lower, "aarch64") || ascii_contains(lower, "arm64") {
+            1
+        } else {
+            0
+        }
+    } else {
+        0
+    }
+}
+
+fn archive_rank(name: str) -> u64 {
+    let lower = std.text.lower(name)
+    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".tar.xz") ||
+        lower.ends_with(".tar.bz2") {
+        3
+    } else if lower.ends_with(".zip") {
+        2
+    } else if lower.ends_with(".tar") {
+        1
+    } else {
+        0
+    }
+}
+
+/// Picks a release asset for the current platform. A naming convention such as
+/// `btree-linux-x86_64.tar.gz` lets the tool choose without an index.
+pub fn select_asset(
+    assets: Vec<tool.Asset>,
+    hint: Option<str>,
+    platform: tool.Platform,
+) -> tool.Asset fails { tool.ToolError } {
+    let candidates: Vec<tool.Asset> = []
+    let names: Vec<str> = []
+    for asset in assets {
+        if !is_checksum_asset(asset.name) && !asset.url.is_empty() {
+            names.push(asset.name.clone())
+            candidates.push(asset.clone())
+        }
+    }
+    if candidates.is_empty() {
+        fail tool.ToolError.Message { text: "release has no downloadable assets" }
+    }
+    if hint is .Some(wanted) {
+        let lower_wanted = std.text.lower(wanted)
+        for i in 0..candidates.len() {
+            if std.text.lower(candidates[i].name).contains(lower_wanted) {
+                return candidates[i].clone()
+            }
+        }
+        fail tool.ToolError.Message {
+            text: "no asset matches '$wanted'; available: ${std.text.join(names, ", ")}"
+        }
+    }
+
+    let exact: Vec<tool.Asset> = []
+    let os_only: Vec<tool.Asset> = []
+    for asset in candidates {
+        let os_score = asset_os_score(asset.name, platform.os.clone())
+        let arch_score = asset_arch_score(asset.name, platform.arch.clone())
+        if os_score > 0 && arch_score > 0 {
+            exact.push(asset.clone())
+        } else if os_score > 0 {
+            os_only.push(asset.clone())
+        }
+    }
+
+    let pool = if !exact.is_empty() {
+        exact
+    } else if !os_only.is_empty() {
+        os_only
+    } else if candidates.len() == 1 {
+        candidates
+    } else {
+        fail tool.ToolError.Message {
+            text: "no asset matches ${platform.os}/${platform.arch}; available: ${std.text.join(names, ", ")}"
+        }
+    }
+
+    let best = pool[0].clone()
+    let chosen = best.clone()
+    let chosen_rank = archive_rank(best.name)
+    for i in 1..pool.len() {
+        let rank = archive_rank(pool[i].name)
+        if rank > chosen_rank {
+            chosen_rank = rank
+            chosen = pool[i].clone()
+        }
+    }
+    chosen
+}
+
+pub fn release_url(owner: str, repo: str, version: Option<str>) -> str {
+    let base = "https://api.github.com/repos/$owner/$repo/releases"
+    if version is .Some(tag) {
+        "$base/tags/${tag.replace("/", "%2F")}"
+    } else {
+        "$base/latest"
+    }
+}
+
+test "parse repo" {
+    let (owner, repo) = try { tool.parse_repo("Coobyk/btree", .None)? } catch { tool.ToolError.Message { .. } => { assert false; ("", "") } }
+    assert owner == "Coobyk"
+    assert repo == "btree"
+    let (owner2, repo2) = try { tool.parse_repo("btree", .Some("Coobyk"))? } catch { tool.ToolError.Message { .. } => { assert false; ("", "") } }
+    assert owner2 == "Coobyk"
+    assert repo2 == "btree"
+    let bad = try { tool.parse_repo("nope", .None)? } catch { tool.ToolError.Message { .. } => ("", "") }
+    assert bad.0.is_empty()
+}
+
+test "select linux x86_64 archive" {
+    let assets: Vec<tool.Asset> = []
+    assets.push(tool.Asset { name: "btree-windows-x64.zip", url: "https://example.com/w", size: 1 })
+    assets.push(tool.Asset { name: "btree-linux-x86_64.tar.gz", url: "https://example.com/l", size: 1 })
+    assets.push(tool.Asset { name: "btree-linux-x86_64.tar.gz.sha256", url: "https://example.com/s", size: 1 })
+    let chosen = try {
+        tool.select_asset(assets, .None, tool.Platform { os: "linux", arch: "x86_64" })?
+    } catch {
+        tool.ToolError.Message { .. } => tool.Asset { name: "", url: "", size: 0 }
+    }
+    assert chosen.name == "btree-linux-x86_64.tar.gz"
+}
+
+test "release json decodes extra github fields" {
+    let text = r#"{"tag_name":"v0.2.1","html_url":"https://example.com/r","name":"release","assets":[{"name":"btree-linux-x86_64.tar.gz","browser_download_url":"https://example.com/x","size":42,"content_type":"application/gzip"}]}"#
+    let release = std.json.decode<tool.Release>(text)?
+    assert release.tag == "v0.2.1"
+    assert release.html_url == "https://example.com/r"
+    assert release.assets.len() == 1
+    assert release.assets[0].url == "https://example.com/x"
+}
+
+test "state round trips" {
+    let st = tool.State { packages: [tool.PackageState { name: "btree", repo: "Coobyk/btree", current: "v0.2.1", versions: ["v0.2.0", "v0.2.1"], binary: "btree" }] }
+    let text = std.json.encode(st)
+    let back = std.json.decode<tool.State>(text)?
+    assert back.packages.len() == 1
+    assert back.packages[0].current == "v0.2.1"
+}

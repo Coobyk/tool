@@ -1,0 +1,401 @@
+namespace tool
+
+const VERSION: str = "0.1.0"
+
+fn print_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("tool - manage your GitHub-release tools\n")?
+    std.sys.Stdio.write_out("\nUsage:\n")?
+    std.sys.Stdio.write_out("  tool install <owner/repo | repo> [--version TAG] [--asset TEXT] [--name NAME]\n")?
+    std.sys.Stdio.write_out("  tool update [PACKAGE...]\n")?
+    std.sys.Stdio.write_out("  tool list\n")?
+    std.sys.Stdio.write_out("  tool info PACKAGE\n")?
+    std.sys.Stdio.write_out("  tool versions PACKAGE\n")?
+    std.sys.Stdio.write_out("  tool rollback PACKAGE [VERSION]\n")?
+    std.sys.Stdio.write_out("  tool remove PACKAGE\n")?
+    std.sys.Stdio.write_out("  tool version\n")?
+    std.sys.Stdio.write_out("\nPackages are installed under $$TOOL_HOME (default ~/.local/share/tool) and linked\n")?
+    std.sys.Stdio.write_out("into $$TOOL_BIN_DIR (default ~/.local/bin). The last three versions are kept.\n")?
+    std.sys.Stdio.write_out("Set TOOL_GITHUB_OWNER to install bare repo names like `tool install btree`.\n")?
+}
+
+fn print_paths(paths: tool.Paths) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("data: ${paths.data}\nbin:  ${paths.bin}\n")?
+}
+
+fn replace_package(state: tool.State, pkg: tool.PackageState) -> tool.State {
+    let packages: Vec<tool.PackageState> = []
+    let replaced = false
+    for p in state.packages {
+        if p.name == pkg.name {
+            packages.push(pkg.clone())
+            replaced = true
+        } else {
+            packages.push(p.clone())
+        }
+    }
+    if !replaced {
+        packages.push(pkg.clone())
+    }
+    tool.State { packages: packages }
+}
+
+fn remove_package(state: tool.State, name: str) -> tool.State {
+    let packages: Vec<tool.PackageState> = []
+    for p in state.packages {
+        if p.name != name {
+            packages.push(p.clone())
+        }
+    }
+    tool.State { packages: packages }
+}
+
+fn retained_versions(old: Vec<str>, tag: str) -> Vec<str> {
+    let versions: Vec<str> = []
+    for v in old {
+        if v != tag {
+            versions.push(v.clone())
+        }
+    }
+    versions.push(tag.clone())
+    while versions.len() > 3 {
+        versions = versions.slice(1, versions.len())
+    }
+    versions
+}
+
+fn package_arg(args: Vec<str>, index: u64, what: str) -> str fails { tool.ToolError } {
+    if index >= args.len() {
+        fail tool.ToolError.Message { text: "missing $what" }
+    }
+    args[index].clone()
+}
+
+fn default_owner() -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var("TOOL_GITHUB_OWNER")
+}
+
+fn print_installed(paths: tool.Paths, state: tool.State) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if state.packages.is_empty() {
+        std.sys.Stdio.write_out("no packages installed\n")?
+        return
+    }
+    for pkg in state.packages {
+        std.sys.Stdio.write_out("${pkg.name}  ${pkg.current}  ${pkg.repo}\n")?
+    }
+}
+
+fn do_install(
+    paths: tool.Paths,
+    spec: str,
+    version: Option<str>,
+    asset_hint: Option<str>,
+    name_override: Option<str>,
+    updating: bool,
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
+fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let state = tool.load_state(paths)?
+    let (owner, repo) = tool.parse_repo(spec, tool.default_owner())?
+    let name = if name_override is .Some(value) { value.clone() } else { repo.clone() }
+    if !tool.valid_package_name(name) {
+        fail tool.ToolError.Message { text: "invalid package name '$name'" }
+    }
+    let full_repo = "$owner/$repo"
+    let existing = tool.find_package(state, name)
+
+    let release = tool.fetch_release(owner, repo, version)?
+    if existing is .Some(index) && state.packages[index].current == release.tag {
+        if updating {
+            std.sys.Stdio.write_out("${name}: already up to date (${release.tag})\n")?
+        } else {
+            std.sys.Stdio.write_out("${name}: already installed (${release.tag})\n")?
+        }
+        return 0
+    }
+
+    let platform = tool.target_platform()
+    let asset = tool.select_asset(release.assets.clone(), asset_hint, platform)?
+    let binary = tool.install_asset(paths, name.clone(), release.tag.clone(), asset)?
+    let old_versions = if existing is .Some(index) {
+        state.packages[index].versions.clone()
+    } else {
+        let empty: Vec<str> = []
+        empty
+    }
+    let versions = tool.retained_versions(old_versions, release.tag.clone())
+    let pkg = tool.PackageState {
+        name: name.clone(),
+        repo: full_repo.clone(),
+        current: release.tag.clone(),
+        versions: versions.clone(),
+        binary: binary.clone(),
+    }
+    let next_state = tool.replace_package(state, pkg)
+    tool.prune_dirs(paths, name.clone(), versions)?
+    tool.save_state(paths, next_state)?
+
+    if updating {
+        std.sys.Stdio.write_out("${name}: updated to ${release.tag}\n")?
+    } else {
+        std.sys.Stdio.write_out("installed ${name} ${release.tag} -> ${paths.bin}/${name}\n")?
+    }
+    0
+}
+
+fn install_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
+fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let spec: Option<str> = .None
+    let version: Option<str> = .None
+    let asset_hint: Option<str> = .None
+    let name_override: Option<str> = .None
+    let i = 0
+    while i < args.len() {
+        let token = args[i].clone()
+        if token == "--version" || token == "-v" {
+            i += 1
+            version = .Some(tool.package_arg(args.clone(), i, "value for --version")?)
+        } else if token == "--asset" {
+            i += 1
+            asset_hint = .Some(tool.package_arg(args.clone(), i, "value for --asset")?)
+        } else if token == "--name" {
+            i += 1
+            name_override = .Some(tool.package_arg(args.clone(), i, "value for --name")?)
+        } else if token.starts_with("-") {
+            fail tool.ToolError.Message { text: "unknown option '$token'" }
+        } else if spec is .None {
+            spec = .Some(token.clone())
+        } else {
+            fail tool.ToolError.Message { text: "unexpected argument '$token'" }
+        }
+        i += 1
+    }
+    if spec is .None {
+        fail tool.ToolError.Message { text: "usage: tool install <owner/repo> [--version TAG] [--asset TEXT] [--name NAME]" }
+    }
+    let wanted = if spec is .Some(value) { value.clone() } else { "" }
+    tool.do_install(paths, wanted, version, asset_hint, name_override, false)?
+}
+
+fn update_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
+fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let state = tool.load_state(paths)?
+    if state.packages.is_empty() {
+        std.sys.Stdio.write_out("no packages installed\n")?
+        return 0
+    }
+    if args.is_empty() {
+        for pkg in state.packages {
+            let _ = tool.do_install(
+                paths,
+                pkg.repo.clone(),
+                .None,
+                .None,
+                .Some(pkg.name.clone()),
+                true,
+            )?
+        }
+        return 0
+    }
+    for i in 0..args.len() {
+        let wanted = args[i].clone()
+        let index = tool.find_package(state, wanted.clone())
+        if index is .None {
+            fail tool.ToolError.Message { text: "'$wanted' is not installed" }
+        }
+        let pkg = if index is .Some(at) { state.packages[at].clone() } else { fail tool.ToolError.Message { text: "missing package" } }
+        let _ = tool.do_install(
+            paths,
+            pkg.repo.clone(),
+            .None,
+            .None,
+            .Some(pkg.name.clone()),
+            true,
+        )?
+    }
+    0
+}
+
+fn list_command(paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio }
+fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let state = tool.load_state(paths)?
+    tool.print_installed(paths, state)?
+    0
+}
+
+fn info_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env }
+fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let name = tool.package_arg(args, 0, "package name")?
+    let state = tool.load_state(paths)?
+    let index = tool.find_package(state, name.clone())
+    if index is .None {
+        fail tool.ToolError.Message { text: "'$name' is not installed" }
+    }
+    let pkg = if index is .Some(at) { state.packages[at].clone() } else { fail tool.ToolError.Message { text: "missing package" } }
+    std.sys.Stdio.write_out(
+        "name: ${pkg.name}\nrepo: ${pkg.repo}\ncurrent: ${pkg.current}\nbinary: ${tool.binary_path(paths.clone(), pkg.name.clone(), pkg.current.clone(), pkg.binary.clone())}\n"
+    )?
+    0
+}
+
+fn versions_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env }
+fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let name = tool.package_arg(args, 0, "package name")?
+    let state = tool.load_state(paths)?
+    let index = tool.find_package(state, name.clone())
+    if index is .None {
+        fail tool.ToolError.Message { text: "'$name' is not installed" }
+    }
+    let pkg = if index is .Some(at) { state.packages[at].clone() } else { fail tool.ToolError.Message { text: "missing package" } }
+    for version in pkg.versions {
+        let marker = if version == pkg.current { "*" } else { " " }
+        std.sys.Stdio.write_out("$marker ${version}\n")?
+    }
+    0
+}
+
+fn rollback_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env }
+fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let name = tool.package_arg(args, 0, "package name")?
+    let wanted: Option<str> = if args.len() > 1 { Option.Some(args[1].clone()) } else { Option.None }
+    let state = tool.load_state(paths)?
+    let index = tool.find_package(state, name.clone())
+    if index is .None {
+        fail tool.ToolError.Message { text: "'$name' is not installed" }
+    }
+    let pkg = if index is .Some(at) { state.packages[at].clone() } else { fail tool.ToolError.Message { text: "missing package" } }
+    let target: Option<str> = .None
+    if wanted is .Some(version) {
+        if !pkg.versions.contains(version.clone()) {
+            fail tool.ToolError.Message { text: "version '$version' is not installed for '$name'" }
+        }
+        target = .Some(version.clone())
+    } else {
+        let current_at = 0
+        for i in 0..pkg.versions.len() {
+            if pkg.versions[i] == pkg.current {
+                current_at = i
+            }
+        }
+        if current_at == 0 {
+            fail tool.ToolError.Message { text: "'$name' is already at its oldest retained version" }
+        }
+        target = .Some(pkg.versions[current_at - 1].clone())
+    }
+    let version = if target is .Some(value) { value.clone() } else { fail tool.ToolError.Message { text: "no rollback target" } }
+    let binary = tool.binary_path(paths.clone(), pkg.name.clone(), version.clone(), pkg.binary.clone())
+    if !(std.sys.Fs.exists(binary.clone())?) {
+        fail tool.ToolError.Message { text: "installed binary for ${pkg.name} ${version} is missing" }
+    }
+    tool.set_active_link(paths, pkg.name.clone(), binary)?
+    let updated = tool.PackageState { name: pkg.name.clone(), repo: pkg.repo.clone(), current: version.clone(), versions: pkg.versions.clone(), binary: pkg.binary.clone() }
+    let next_state = tool.replace_package(state, updated)
+    tool.save_state(paths, next_state)?
+    std.sys.Stdio.write_out("${pkg.name}: rolled back to ${version}\n")?
+    0
+}
+
+fn remove_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env }
+fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let name = tool.package_arg(args, 0, "package name")?
+    let state = tool.load_state(paths)?
+    let index = tool.find_package(state, name.clone())
+    if index is .None {
+        fail tool.ToolError.Message { text: "'$name' is not installed" }
+    }
+    std.sys.Fs.remove_tree(tool.package_root(paths.clone(), name.clone()))?
+    let link = tool.link_path(paths.clone(), name.clone())
+    if std.sys.Fs.exists(link.clone())? {
+        let stat = std.sys.Fs.stat(link.clone())?
+        if stat.kind is .Symlink {
+            std.sys.Fs.remove(link.clone())?
+        }
+    }
+    let next_state = tool.remove_package(state, name.clone())
+    tool.save_state(paths, next_state)?
+    std.sys.Stdio.write_out("removed ${name}\n")?
+    0
+}
+
+pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
+fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    if args.is_empty() {
+        tool.print_help()?
+        return 2
+    }
+    let command = args[0].clone()
+    if command == "--help" || command == "-h" || command == "help" {
+        tool.print_help()?
+        return 0
+    }
+    if command == "--version" || command == "version" {
+        std.sys.Stdio.write_out("tool ${tool.VERSION}\n")?
+        return 0
+    }
+    let paths = tool.paths()?
+    let rest = args.slice(1, args.len())
+    if command == "install" {
+        tool.install_command(rest, paths)?
+    } else if command == "update" {
+        tool.update_command(rest, paths)?
+    } else if command == "list" || command == "ls" {
+        tool.list_command(paths)?
+    } else if command == "info" || command == "show" {
+        tool.info_command(rest, paths)?
+    } else if command == "versions" {
+        tool.versions_command(rest, paths)?
+    } else if command == "rollback" {
+        tool.rollback_command(rest, paths)?
+    } else if command == "remove" || command == "uninstall" {
+        tool.remove_command(rest, paths)?
+    } else {
+        fail tool.ToolError.Message { text: "unknown command '$command'; run `tool --help`" }
+    }
+}
+
+fn print_error(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    try {
+        tool.dispatch(std.os.args())?
+    } catch {
+        tool.ToolError.Message { text } => {
+            tool.print_error("tool: ${text}")
+            1
+        }
+        std.sys.IoError { .. } => {
+            tool.print_error("tool: filesystem or process operation failed")
+            1
+        }
+        std.json.Bad { .. } => {
+            tool.print_error("tool: GitHub returned a malformed response")
+            1
+        }
+        std.Malformed { .. } => {
+            tool.print_error("tool: invalid UTF-8 in local state")
+            1
+        }
+    }
+}
+
+test "retains the newest three versions" {
+    let old: Vec<str> = []
+    old.push("v0.1.0")
+    old.push("v0.2.0")
+    old.push("v0.3.0")
+    let kept = tool.retained_versions(old, "v0.4.0")
+    assert kept.len() == 3
+    assert kept[0] == "v0.2.0"
+    assert kept[2] == "v0.4.0"
+}
+
+test "replacing a package keeps other packages" {
+    let packages: Vec<tool.PackageState> = []
+    packages.push(tool.PackageState { name: "a", repo: "o/a", current: "v1", versions: ["v1"], binary: "a" })
+    packages.push(tool.PackageState { name: "b", repo: "o/b", current: "v1", versions: ["v1"], binary: "b" })
+    let state = tool.State { packages: packages }
+    let next = tool.replace_package(state, tool.PackageState { name: "a", repo: "o/a", current: "v2", versions: ["v1", "v2"], binary: "a" })
+    assert next.packages.len() == 2
+    assert next.packages[0].current == "v2"
+    assert next.packages[1].name == "b"
+}

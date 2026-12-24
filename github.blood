@@ -1,0 +1,56 @@
+namespace tool
+
+/// Runs curl and returns its stdout, or a readable `ToolError` including curl's stderr.
+fn curl_text(url: str) -> str needs { std.sys.Process, std.sys.Env } fails { tool.ToolError, std.sys.IoError } {
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "-fsSL")
+    std.sys.arg(mut cmd, "-H")
+    std.sys.arg(mut cmd, "Accept: application/vnd.github+json")
+    std.sys.arg(mut cmd, "-H")
+    std.sys.arg(mut cmd, "User-Agent: tool")
+    if std.sys.Env.var("GITHUB_TOKEN") is .Some(token) {
+        std.sys.arg(mut cmd, "-H")
+        std.sys.arg(mut cmd, "Authorization: Bearer ${token.clone()}")
+    }
+    std.sys.arg(mut cmd, url.clone())
+    let out = std.sys.Process.run_status(cmd)?
+    let ok = match out.status {
+        .Code(code) => code == 0,
+        _ => false,
+    }
+    if !ok {
+        let detail = if out.stderr.trim().is_empty() { "curl failed" } else { out.stderr.trim().clone() }
+        fail tool.ToolError.Message { text: detail }
+    }
+    out.stdout.clone()
+}
+
+/// Resolves one release from the GitHub API. Versions are always read live from
+/// GitHub so a newly pushed release is installable immediately.
+pub fn fetch_release(
+    owner: str,
+    repo: str,
+    version: Option<str>,
+) -> tool.Release needs { std.sys.Process, std.sys.Env } fails { tool.ToolError, std.sys.IoError, std.json.Bad } {
+    let url = tool.release_url(owner, repo, version)
+    let text = tool.curl_text(url)?
+    std.json.decode<tool.Release>(text)?
+}
+
+/// Downloads a release asset to `dest`.
+pub fn download_asset(url: str, dest: str) -> () needs { std.sys.Process } fails { tool.ToolError, std.sys.IoError } {
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "-fsSL")
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, dest.clone())
+    std.sys.arg(mut cmd, url.clone())
+    let out = std.sys.Process.run_status(cmd)?
+    let ok = match out.status {
+        .Code(code) => code == 0,
+        _ => false,
+    }
+    if !ok {
+        let detail = if out.stderr.trim().is_empty() { "download failed" } else { out.stderr.trim().clone() }
+        fail tool.ToolError.Message { text: detail }
+    }
+}

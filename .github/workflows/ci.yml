@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Blood
+        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.20
+      - name: Check
+        run: blood check
+      - name: Test
+        run: blood test
+      - name: Build
+        run: blood build -o tool
+      - name: Smoke test
+        run: ./tool version
+      - name: Release build
+        run: blood build --release -o tool-release
+      - name: Smoke test release
+        run: ./tool-release version

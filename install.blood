@@ -1,0 +1,138 @@
+namespace tool
+
+fn exit_ok(out: std.sys.Output) -> bool {
+    match out.status {
+        .Code(code) => code == 0,
+        _ => false,
+    }
+}
+
+fn fail_command(what: str, out: std.sys.Output) -> () fails { tool.ToolError } {
+    let detail = if out.stderr.trim().is_empty() { "$what failed" } else { out.stderr.trim().clone() }
+    fail tool.ToolError.Message { text: detail }
+}
+
+fn run_checked(args: Vec<str>) -> () needs { std.sys.Process } fails { tool.ToolError, std.sys.IoError } {
+    let cmd = std.sys.command(args[0].clone())
+    for i in 1..args.len() {
+        std.sys.arg(mut cmd, args[i].clone())
+    }
+    let out = std.sys.Process.run_status(cmd)?
+    if !exit_ok(out) {
+        fail_command(args[0].clone(), out)?
+    }
+}
+
+fn chmod_exec(path: str) -> () needs { std.sys.Process } fails { tool.ToolError, std.sys.IoError } {
+    let args: Vec<str> = []
+    args.push("chmod")
+    args.push("755")
+    args.push(path.clone())
+    run_checked(args)?
+}
+
+pub fn file_name(path: str) -> str {
+    try {
+        std.path.file_name_in(std.path.host_flavor(), path.clone())?
+    } catch {
+        std.NotFound { .. } => path.clone()
+    }
+}
+
+fn extract_asset(archive: str, extract_dir: str, asset_name: str) -> () needs { std.sys.Fs, std.sys.Process } fails { tool.ToolError, std.sys.IoError } {
+    let lower = std.text.lower(asset_name)
+    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".tar.xz") ||
+        lower.ends_with(".tar.bz2") || lower.ends_with(".tar") {
+        let args: Vec<str> = []
+        args.push("tar")
+        args.push("-xf")
+        args.push(archive.clone())
+        args.push("-C")
+        args.push(extract_dir.clone())
+        run_checked(args)?
+    } else if lower.ends_with(".zip") {
+        let args: Vec<str> = []
+        args.push("unzip")
+        args.push("-q")
+        args.push(archive.clone())
+        args.push("-d")
+        args.push(extract_dir.clone())
+        run_checked(args)?
+    } else {
+        let leaf = tool.file_name(asset_name)
+        let dest = std.path.join(extract_dir.clone(), leaf)
+        let _ = std.sys.Fs.copy_file(archive.clone(), dest)?
+    }
+}
+
+fn locate_binary(extract_dir: str, package_name: str) -> str needs { std.sys.Fs } fails { tool.ToolError, std.sys.IoError } {
+    let files: Vec<str> = []
+    tool.walk_files(extract_dir, mut files)?
+    if files.is_empty() {
+        fail tool.ToolError.Message { text: "release archive contains no files" }
+    }
+
+    for path in files {
+        if tool.file_name(path.clone()) == package_name && tool.is_executable_file(path.clone()) {
+            return path.clone()
+        }
+    }
+    for path in files {
+        if tool.is_executable_file(path.clone()) {
+            return path.clone()
+        }
+    }
+    for path in files {
+        if tool.file_name(path.clone()) == package_name {
+            return path.clone()
+        }
+    }
+    if files.len() == 1 {
+        return files[0].clone()
+    }
+
+    let labels: Vec<str> = []
+    for path in files {
+        labels.push(tool.file_name(path.clone()))
+    }
+    fail tool.ToolError.Message {
+        text: "could not choose a binary from the archive; candidates: ${std.text.join(labels, ", ")}"
+    }
+}
+
+/// Downloads, unpacks, and activates `asset` in the version store. Returns the
+/// installed binary's leaf name.
+pub fn install_asset(
+    paths: tool.Paths,
+    name: str,
+    version: str,
+    asset: tool.Asset,
+) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+fails { tool.ToolError, std.sys.IoError } {
+    let tmp_root = std.path.join(paths.data.clone(), "tmp")
+    std.sys.Fs.make_dir_all(tmp_root.clone())?
+    let work = std.path.join(
+        tmp_root.clone(),
+        "${name}-${tool.version_dir_name(version)}",
+    )
+    std.sys.Fs.remove_tree(work.clone())?
+    std.sys.Fs.make_dir_all(work.clone())?
+
+    let archive = std.path.join(work.clone(), std.path.file_name_in(std.path.host_flavor(), asset.name.clone()) ?? "asset")
+    tool.download_asset(asset.url.clone(), archive.clone())?
+    let extract_dir = std.path.join(work.clone(), "extract")
+    std.sys.Fs.make_dir_all(extract_dir.clone())?
+    extract_asset(archive, extract_dir.clone(), asset.name.clone())?
+
+    let source = locate_binary(extract_dir, name.clone())?
+    let binary = tool.file_name(source.clone())
+    let dest_dir = tool.version_dir(paths.clone(), name.clone(), version.clone())
+    std.sys.Fs.remove_tree(dest_dir.clone())?
+    std.sys.Fs.make_dir_all(dest_dir.clone())?
+    let dest = std.path.join(dest_dir, binary.clone())
+    std.sys.Fs.copy_file(source, dest.clone())?
+    chmod_exec(dest.clone())?
+    tool.set_active_link(paths, name.clone(), dest)?
+    std.sys.Fs.remove_tree(work)?
+    binary
+}
