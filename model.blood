@@ -1,5 +1,7 @@
 namespace tool
 
+pub const GITHUB_OWNER: str = "Coobyk"
+
 /// A user-facing failure. `main` prints the message and exits non-zero.
 pub enum ToolError {
     Message { text: str }
@@ -31,6 +33,8 @@ pub struct Platform {
 pub struct PackageState {
     pub name: str
     pub repo: str
+    @std.Json(default)
+    pub source: str
     pub current: str
     pub versions: Vec<str>
     pub binary: str
@@ -39,6 +43,16 @@ pub struct PackageState {
 @derive(std.Json)
 pub struct State {
     pub packages: Vec<tool.PackageState>
+}
+
+@derive(std.Json)
+pub struct Config {
+    pub default_source: str
+    pub username: str
+}
+
+pub fn default_config() -> tool.Config {
+    tool.Config { default_source: "github".clone(), username: tool.GITHUB_OWNER.clone() }
 }
 
 pub fn empty_state() -> tool.State {
@@ -60,18 +74,96 @@ pub fn target_platform() -> tool.Platform needs { std.sys.Env } {
     tool.Platform { os: os, arch: arch }
 }
 
-pub fn parse_repo(spec: str, default_owner: Option<str>) -> (str, str) fails { tool.ToolError } {
-    let parts = spec.split("/")
-    if parts.len() == 2 && !parts[0].is_empty() && !parts[1].is_empty() {
-        return (parts[0].clone(), parts[1].clone())
+pub struct Target {
+    pub source: str
+    pub project: str
+}
+
+fn strip_scheme(spec: str) -> str {
+    let lower = std.text.lower(spec.clone())
+    if lower.starts_with("https://") {
+        spec[8..spec.len()].clone()
+    } else if lower.starts_with("http://") {
+        spec[7..spec.len()].clone()
+    } else {
+        spec.clone()
     }
-    if parts.len() == 1 && !parts[0].is_empty() {
-        if default_owner is .Some(owner) {
-            return (owner.clone(), parts[0].clone())
+}
+
+fn supported_source(source: str) -> bool {
+    source == "github" || source == "gitlab" || source == "tangled" || source == "gitcafe"
+}
+
+fn valid_project(source: str, project: str) -> bool {
+    let parts = project.split("/")
+    if parts.len() < 2 {
+        return false
+    }
+    for part in parts {
+        if part.is_empty() {
+            return false
         }
-        fail tool.ToolError.Message { text: "use owner/repo, or set TOOL_GITHUB_OWNER to install a bare repo name" }
     }
-    fail tool.ToolError.Message { text: "invalid package '$spec': expected owner/repo" }
+    if source == "gitlab" {
+        true
+    } else {
+        parts.len() == 2
+    }
+}
+
+fn source_target(source: str, path: str, default_owner: str) -> tool.Target fails { tool.ToolError } {
+    if !tool.supported_source(source.clone()) {
+        fail tool.ToolError.Message { text: "unsupported source '$source'" }
+    }
+    let parts = path.split("/")
+    let project = if parts.len() == 1 && !parts[0].is_empty() {
+        "${default_owner}/${path}"
+    } else {
+        path.clone()
+    }
+    if !tool.valid_project(source.clone(), project.clone()) {
+        fail tool.ToolError.Message {
+            text: "invalid $source package '$path': expected owner/repo"
+        }
+    }
+    tool.Target { source: source.clone(), project: project }
+}
+
+/// Resolves a CLI target. Bare names use the configured default source and
+/// username; `owner/repo` uses the default source too. Explicit source prefixes
+/// (`gitlab:`, `tangled:`, `gitcafe:`, `github:`) override the default.
+pub fn parse_target(
+    spec: str,
+    default_source: str,
+    default_owner: str,
+) -> tool.Target fails { tool.ToolError } {
+    let cleaned = tool.strip_scheme(spec)
+    let lower = std.text.lower(cleaned.clone())
+    if lower.starts_with("github:") {
+        return tool.source_target("github".clone(), cleaned[7..cleaned.len()].clone(), default_owner)?
+    }
+    if lower.starts_with("gitlab:") {
+        return tool.source_target("gitlab".clone(), cleaned[7..cleaned.len()].clone(), default_owner)?
+    }
+    if lower.starts_with("tangled:") {
+        return tool.source_target("tangled".clone(), cleaned[8..cleaned.len()].clone(), default_owner)?
+    }
+    if lower.starts_with("gitcafe:") {
+        return tool.source_target("gitcafe".clone(), cleaned[8..cleaned.len()].clone(), default_owner)?
+    }
+    if lower.starts_with("github.com/") {
+        return tool.source_target("github".clone(), cleaned[11..cleaned.len()].clone(), default_owner)?
+    }
+    if lower.starts_with("gitlab.com/") {
+        return tool.source_target("gitlab".clone(), cleaned[11..cleaned.len()].clone(), default_owner)?
+    }
+    if lower.starts_with("tangled.org/") {
+        return tool.source_target("tangled".clone(), cleaned[12..cleaned.len()].clone(), default_owner)?
+    }
+    if lower.starts_with("git.cafe/") {
+        return tool.source_target("gitcafe".clone(), cleaned[9..cleaned.len()].clone(), default_owner)?
+    }
+    tool.source_target(default_source, cleaned, default_owner)?
 }
 
 pub fn valid_package_name(name: str) -> bool {
@@ -140,13 +232,45 @@ fn archive_rank(name: str) -> u64 {
     }
 }
 
-/// Picks a release asset for the current platform. A naming convention such as
-/// `btree-linux-x86_64.tar.gz` lets the tool choose without an index.
-pub fn select_asset(
+pub struct AssetChoice {
+    pub selected: Option<tool.Asset>
+    pub candidates: Vec<tool.Asset>
+}
+
+fn unique_best_archive(pool: Vec<tool.Asset>) -> tool.AssetChoice {
+    if pool.len() == 1 {
+        return tool.AssetChoice { selected: .Some(pool[0].clone()), candidates: pool.clone() }
+    }
+    let best_rank = archive_rank(pool[0].name)
+    let best = pool[0].clone()
+    let best_count: u64 = 1
+    let scan: u64 = 1
+    while scan < pool.len() {
+        let rank = archive_rank(pool[scan].name)
+        if rank > best_rank {
+            best = pool[scan].clone()
+            best_rank = rank
+            best_count = 1
+        } else if rank == best_rank {
+            best_count += 1
+        }
+        scan += 1
+    }
+    if best_count == 1 {
+        tool.AssetChoice { selected: .Some(best.clone()), candidates: pool.clone() }
+    } else {
+        tool.AssetChoice { selected: .None, candidates: pool.clone() }
+    }
+}
+
+/// Resolves an asset automatically when the choice is clear. When multiple
+/// plausible assets tie, `selected` is `None` and `candidates` is returned for
+/// the interactive picker.
+pub fn choose_asset(
     assets: Vec<tool.Asset>,
     hint: Option<str>,
     platform: tool.Platform,
-) -> tool.Asset fails { tool.ToolError } {
+) -> tool.AssetChoice fails { tool.ToolError } {
     let candidates: Vec<tool.Asset> = []
     let names: Vec<str> = []
     for asset in assets {
@@ -160,10 +284,17 @@ pub fn select_asset(
     }
     if hint is .Some(wanted) {
         let lower_wanted = std.text.lower(wanted)
+        let matches: Vec<tool.Asset> = []
         for i in 0..candidates.len() {
             if std.text.lower(candidates[i].name).contains(lower_wanted) {
-                return candidates[i].clone()
+                matches.push(candidates[i].clone())
             }
+        }
+        if matches.len() == 1 {
+            return tool.AssetChoice { selected: .Some(matches[0].clone()), candidates: matches }
+        }
+        if !matches.is_empty() {
+            return tool.AssetChoice { selected: .None, candidates: matches }
         }
         fail tool.ToolError.Message {
             text: "no asset matches '$wanted'; available: ${std.text.join(names, ", ")}"
@@ -182,29 +313,16 @@ pub fn select_asset(
         }
     }
 
-    let pool = if !exact.is_empty() {
-        exact
-    } else if !os_only.is_empty() {
-        os_only
-    } else if candidates.len() == 1 {
-        candidates
-    } else {
-        fail tool.ToolError.Message {
-            text: "no asset matches ${platform.os}/${platform.arch}; available: ${std.text.join(names, ", ")}"
-        }
+    if !exact.is_empty() {
+        return tool.unique_best_archive(exact)
     }
-
-    let best = pool[0].clone()
-    let chosen = best.clone()
-    let chosen_rank = archive_rank(best.name)
-    for i in 1..pool.len() {
-        let rank = archive_rank(pool[i].name)
-        if rank > chosen_rank {
-            chosen_rank = rank
-            chosen = pool[i].clone()
-        }
+    if !os_only.is_empty() {
+        return tool.unique_best_archive(os_only)
     }
-    chosen
+    if candidates.len() == 1 {
+        return tool.AssetChoice { selected: .Some(candidates[0].clone()), candidates: candidates }
+    }
+    tool.AssetChoice { selected: .None, candidates: candidates }
 }
 
 pub fn release_url(owner: str, repo: str, version: Option<str>) -> str {
@@ -216,15 +334,32 @@ pub fn release_url(owner: str, repo: str, version: Option<str>) -> str {
     }
 }
 
-test "parse repo" {
-    let (owner, repo) = try { tool.parse_repo("Coobyk/btree", .None)? } catch { tool.ToolError.Message { .. } => { assert false; ("", "") } }
-    assert owner == "Coobyk"
-    assert repo == "btree"
-    let (owner2, repo2) = try { tool.parse_repo("btree", .Some("Coobyk"))? } catch { tool.ToolError.Message { .. } => { assert false; ("", "") } }
-    assert owner2 == "Coobyk"
-    assert repo2 == "btree"
-    let bad = try { tool.parse_repo("nope", .None)? } catch { tool.ToolError.Message { .. } => ("", "") }
-    assert bad.0.is_empty()
+test "package targets" {
+    let target = try { tool.parse_target("btree", "github".clone(), tool.GITHUB_OWNER)? } catch { tool.ToolError.Message { .. } => tool.Target { source: "", project: "" } }
+    assert target.source == "github"
+    assert target.project == "Coobyk/btree"
+    let external = try { tool.parse_target("someone/project", "github".clone(), tool.GITHUB_OWNER)? } catch { tool.ToolError.Message { .. } => tool.Target { source: "", project: "" } }
+    assert external.source == "github"
+    assert external.project == "someone/project"
+    let gitlab = try { tool.parse_target("gitlab:group/sub/project", "github".clone(), tool.GITHUB_OWNER)? } catch { tool.ToolError.Message { .. } => tool.Target { source: "", project: "" } }
+    assert gitlab.source == "gitlab"
+    assert gitlab.project == "group/sub/project"
+    let tangled = try { tool.parse_target("tangled:someone/project", "github".clone(), tool.GITHUB_OWNER)? } catch { tool.ToolError.Message { .. } => tool.Target { source: "", project: "" } }
+    assert tangled.source == "tangled"
+    assert tangled.project == "someone/project"
+    let gitcafe = try { tool.parse_target("gitcafe:someone/project", "github".clone(), tool.GITHUB_OWNER)? } catch { tool.ToolError.Message { .. } => tool.Target { source: "", project: "" } }
+    assert gitcafe.source == "gitcafe"
+    assert gitcafe.project == "someone/project"
+    let gitcafe_url = try { tool.parse_target("https://git.cafe/someone/project", "github".clone(), tool.GITHUB_OWNER)? } catch { tool.ToolError.Message { .. } => tool.Target { source: "", project: "" } }
+    assert gitcafe_url.source == "gitcafe"
+    let defaulted = try { tool.parse_target("btree", "gitcafe".clone(), "alice".clone())? } catch { tool.ToolError.Message { .. } => tool.Target { source: "", project: "" } }
+    assert defaulted.source == "gitcafe"
+    assert defaulted.project == "alice/btree"
+    let url_target = try { tool.parse_target("https://gitlab.com/group/project", "github".clone(), tool.GITHUB_OWNER)? } catch { tool.ToolError.Message { .. } => tool.Target { source: "", project: "" } }
+    assert url_target.source == "gitlab"
+    assert url_target.project == "group/project"
+    let bad = try { tool.parse_target("a/b/c", "github".clone(), tool.GITHUB_OWNER)? } catch { tool.ToolError.Message { .. } => tool.Target { source: "", project: "" } }
+    assert bad.project.is_empty()
 }
 
 test "select linux x86_64 archive" {
@@ -232,12 +367,26 @@ test "select linux x86_64 archive" {
     assets.push(tool.Asset { name: "btree-windows-x64.zip", url: "https://example.com/w", size: 1 })
     assets.push(tool.Asset { name: "btree-linux-x86_64.tar.gz", url: "https://example.com/l", size: 1 })
     assets.push(tool.Asset { name: "btree-linux-x86_64.tar.gz.sha256", url: "https://example.com/s", size: 1 })
-    let chosen = try {
-        tool.select_asset(assets, .None, tool.Platform { os: "linux", arch: "x86_64" })?
+    let choice = try {
+        tool.choose_asset(assets, .None, tool.Platform { os: "linux", arch: "x86_64" })?
     } catch {
-        tool.ToolError.Message { .. } => tool.Asset { name: "", url: "", size: 0 }
+        tool.ToolError.Message { .. } => tool.AssetChoice { selected: .None, candidates: [] }
     }
-    assert chosen.name == "btree-linux-x86_64.tar.gz"
+    assert choice.selected is .Some
+    assert choice.selected is .Some(a) && a.name == "btree-linux-x86_64.tar.gz"
+}
+
+test "ambiguous asset selection returns candidates" {
+    let assets: Vec<tool.Asset> = []
+    assets.push(tool.Asset { name: "app-linux-x86_64.tar.gz", url: "https://example.com/a", size: 1 })
+    assets.push(tool.Asset { name: "app-linux-x86_64-musl.tar.gz", url: "https://example.com/b", size: 1 })
+    let choice = try {
+        tool.choose_asset(assets, .None, tool.Platform { os: "linux", arch: "x86_64" })?
+    } catch {
+        tool.ToolError.Message { .. } => tool.AssetChoice { selected: .None, candidates: [] }
+    }
+    assert choice.selected is .None
+    assert choice.candidates.len() == 2
 }
 
 test "release json decodes extra github fields" {
@@ -250,9 +399,15 @@ test "release json decodes extra github fields" {
 }
 
 test "state round trips" {
-    let st = tool.State { packages: [tool.PackageState { name: "btree", repo: "Coobyk/btree", current: "v0.2.1", versions: ["v0.2.0", "v0.2.1"], binary: "btree" }] }
+    let st = tool.State { packages: [tool.PackageState { name: "btree", repo: "Coobyk/btree", source: "github".clone(), current: "v0.2.1", versions: ["v0.2.0", "v0.2.1"], binary: "btree" }] }
     let text = std.json.encode(st)
     let back = std.json.decode<tool.State>(text)?
     assert back.packages.len() == 1
     assert back.packages[0].current == "v0.2.1"
+}
+
+test "legacy state without source defaults to empty" {
+    let text = r#"{"packages":[{"name":"btree","repo":"Coobyk/btree","current":"v1","versions":["v1"],"binary":"btree"}]}"#
+    let back = std.json.decode<tool.State>(text)?
+    assert back.packages[0].source.is_empty()
 }

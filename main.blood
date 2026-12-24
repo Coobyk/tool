@@ -3,19 +3,22 @@ namespace tool
 const VERSION: str = "0.1.0"
 
 fn print_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("tool - manage your GitHub-release tools\n")?
+    std.sys.Stdio.write_out("tool - install and update your release packages\n")?
     std.sys.Stdio.write_out("\nUsage:\n")?
-    std.sys.Stdio.write_out("  tool install <owner/repo | repo> [--version TAG] [--asset TEXT] [--name NAME]\n")?
+    std.sys.Stdio.write_out("  tool install <name | owner/repo> [--version TAG] [--asset TEXT] [--name NAME]\n")?
     std.sys.Stdio.write_out("  tool update [PACKAGE...]\n")?
     std.sys.Stdio.write_out("  tool list\n")?
     std.sys.Stdio.write_out("  tool info PACKAGE\n")?
     std.sys.Stdio.write_out("  tool versions PACKAGE\n")?
     std.sys.Stdio.write_out("  tool rollback PACKAGE [VERSION]\n")?
     std.sys.Stdio.write_out("  tool remove PACKAGE\n")?
+    std.sys.Stdio.write_out("  tool setup\n")?
+    std.sys.Stdio.write_out("  tool config\n")?
     std.sys.Stdio.write_out("  tool version\n")?
     std.sys.Stdio.write_out("\nPackages are installed under $$TOOL_HOME (default ~/.local/share/tool) and linked\n")?
     std.sys.Stdio.write_out("into $$TOOL_BIN_DIR (default ~/.local/bin). The last three versions are kept.\n")?
-    std.sys.Stdio.write_out("Set TOOL_GITHUB_OWNER to install bare repo names like `tool install btree`.\n")?
+    std.sys.Stdio.write_out("Default source and username are set by `tool setup`.\n")?
+    std.sys.Stdio.write_out("Sources: github, gitlab, tangled, gitcafe. Use e.g. gitlab:owner/repo.\n")?
 }
 
 fn print_paths(paths: tool.Paths) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -70,8 +73,94 @@ fn package_arg(args: Vec<str>, index: u64, what: str) -> str fails { tool.ToolEr
     args[index].clone()
 }
 
-fn default_owner() -> Option<str> needs { std.sys.Env } {
-    std.sys.Env.var("TOOL_GITHUB_OWNER")
+fn normalize_source(value: str) -> str fails { tool.ToolError } {
+    let lower = std.text.lower(value.trim().clone())
+    if lower == "1" || lower == "github" {
+        "github".clone()
+    } else if lower == "2" || lower == "gitlab" {
+        "gitlab".clone()
+    } else if lower == "3" || lower == "tangled" {
+        "tangled".clone()
+    } else if lower == "4" || lower == "gitcafe" {
+        "gitcafe".clone()
+    } else {
+        fail tool.ToolError.Message { text: "unknown source '$value'; use github, gitlab, tangled, or gitcafe" }
+    }
+}
+
+fn input_line(prompt: str) -> str needs { std.sys.Stdio } fails { std.sys.IoError, tool.ToolError } {
+    std.sys.Stdio.write_out(prompt)?
+    let buf = std.bytes.Bytes.new()
+    while true {
+        let n = std.sys.Stdio.read_in_max(mut buf, 1)?
+        if n == 0 {
+            break
+        }
+        let bytes = buf.view_of()
+        if bytes[bytes.len() - 1] == 10 {
+            break
+        }
+    }
+    if buf.is_empty() {
+        fail tool.ToolError.Message { text: "no input provided" }
+    }
+    let text = try {
+        buf.to_str()?
+    } catch {
+        _ => fail tool.ToolError.Message { text: "invalid input" }
+    }
+    text.trim().clone()
+}
+
+fn load_defaults(paths: tool.Paths) -> (str, str) needs { std.sys.Fs, std.sys.Env }
+fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let config = tool.load_config(paths)? ?? tool.default_config()
+    let source = if config.default_source.is_empty() { "github".clone() } else { config.default_source.clone() }
+    let username = if source == "github" {
+        std.sys.Env.var("TOOL_GITHUB_OWNER") ?? config.username.clone()
+    } else {
+        config.username.clone()
+    }
+    (source, username)
+}
+
+fn setup_command(paths: tool.Paths, first_run: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env }
+fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let current = tool.load_config(paths.clone())? ?? tool.default_config()
+    if first_run {
+        std.sys.Stdio.write_out("Welcome to tool.\n")?
+    } else {
+        std.sys.Stdio.write_out("tool setup\n")?
+    }
+    std.sys.Stdio.write_out("Choose defaults for bare package names.\n")?
+    std.sys.Stdio.write_out("  1) github\n")?
+    std.sys.Stdio.write_out("  2) gitlab\n")?
+    std.sys.Stdio.write_out("  3) tangled\n")?
+    std.sys.Stdio.write_out("  4) gitcafe\n")?
+    let source_input = tool.input_line("Default source [${current.default_source}]: ")?
+    let source = if source_input.is_empty() {
+        current.default_source.clone()
+    } else {
+        tool.normalize_source(source_input)?
+    }
+    let username_input = tool.input_line("Username [${current.username}]: ")?
+    let username = if username_input.is_empty() {
+        current.username.clone()
+    } else {
+        username_input.clone()
+    }
+    let config = tool.Config { default_source: source.clone(), username: username.clone() }
+    tool.save_config(paths.clone(), config)?
+    std.sys.Stdio.write_out("Saved ${paths.config}\n")?
+    std.sys.Stdio.write_out("source: ${source}  username: ${username}\n")?
+    0
+}
+
+fn config_command(paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env }
+fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let config = tool.load_config(paths.clone())? ?? tool.default_config()
+    std.sys.Stdio.write_out("source: ${config.default_source}\nusername: ${config.username}\nconfig: ${paths.config}\n")?
+    0
 }
 
 fn print_installed(paths: tool.Paths, state: tool.State) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -84,9 +173,51 @@ fn print_installed(paths: tool.Paths, state: tool.State) needs { std.sys.Stdio }
     }
 }
 
+fn project_name(project: str) -> str {
+    let parts = project.split("/")
+    if parts.is_empty() {
+        project.clone()
+    } else {
+        parts[parts.len() - 1].clone()
+    }
+}
+
+fn target_from_state(pkg: tool.PackageState) -> tool.Target {
+    let source = if pkg.source.is_empty() { "github".clone() } else { pkg.source.clone() }
+    tool.Target { source: source, project: pkg.repo.clone() }
+}
+
+fn prompt_asset(candidates: Vec<tool.Asset>) -> tool.Asset needs { std.sys.Stdio } fails { std.sys.IoError, tool.ToolError } {
+    std.sys.Stdio.eprintln("Multiple release assets found:")
+    for i in 0..candidates.len() {
+        std.sys.Stdio.eprintln("  ${i + 1}. ${candidates[i].name}")
+    }
+    std.sys.Stdio.eprintln("Choose [1-${candidates.len()}]: ")
+    let buf = std.bytes.Bytes.new()
+    let n = std.sys.Stdio.read_in(mut buf)?
+    if n == 0 {
+        fail tool.ToolError.Message { text: "no selection provided" }
+    }
+    let text = try {
+        buf.to_str()?
+    } catch {
+        _ => fail tool.ToolError.Message { text: "invalid selection" }
+    }
+    let trimmed = text.trim().clone()
+    let index = try {
+        std.num.parse_u64(trimmed)?
+    } catch {
+        _ => fail tool.ToolError.Message { text: "invalid selection '$trimmed'" }
+    }
+    if index < 1 || index > candidates.len() {
+        fail tool.ToolError.Message { text: "selection must be between 1 and ${candidates.len()}" }
+    }
+    candidates[index - 1].clone()
+}
+
 fn do_install(
     paths: tool.Paths,
-    spec: str,
+    target: tool.Target,
     version: Option<str>,
     asset_hint: Option<str>,
     name_override: Option<str>,
@@ -94,15 +225,13 @@ fn do_install(
 ) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let state = tool.load_state(paths)?
-    let (owner, repo) = tool.parse_repo(spec, tool.default_owner())?
-    let name = if name_override is .Some(value) { value.clone() } else { repo.clone() }
+    let name = if name_override is .Some(value) { value.clone() } else { tool.project_name(target.project.clone()) }
     if !tool.valid_package_name(name) {
         fail tool.ToolError.Message { text: "invalid package name '$name'" }
     }
-    let full_repo = "$owner/$repo"
     let existing = tool.find_package(state, name)
 
-    let release = tool.fetch_release(owner, repo, version)?
+    let release = tool.fetch_release(target.clone(), version)?
     if existing is .Some(index) && state.packages[index].current == release.tag {
         if updating {
             std.sys.Stdio.write_out("${name}: already up to date (${release.tag})\n")?
@@ -113,8 +242,9 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     }
 
     let platform = tool.target_platform()
-    let asset = tool.select_asset(release.assets.clone(), asset_hint, platform)?
-    let asset_data = tool.download_asset(asset.url.clone())?
+    let choice = tool.choose_asset(release.assets.clone(), asset_hint, platform)?
+    let asset = if choice.selected is .Some(selected) { selected.clone() } else { tool.prompt_asset(choice.candidates)? }
+    let asset_data = tool.download_asset(asset.url.clone(), target.source.clone())?
     let binary = tool.install_asset(paths, name.clone(), release.tag.clone(), asset.name.clone(), move asset_data)?
     let old_versions = if existing is .Some(index) {
         state.packages[index].versions.clone()
@@ -125,7 +255,8 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let versions = tool.retained_versions(old_versions, release.tag.clone())
     let pkg = tool.PackageState {
         name: name.clone(),
-        repo: full_repo.clone(),
+        repo: target.project.clone(),
+        source: target.source.clone(),
         current: release.tag.clone(),
         versions: versions.clone(),
         binary: binary.clone(),
@@ -170,10 +301,12 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         i += 1
     }
     if spec is .None {
-        fail tool.ToolError.Message { text: "usage: tool install <owner/repo> [--version TAG] [--asset TEXT] [--name NAME]" }
+        fail tool.ToolError.Message { text: "usage: tool install <name | owner/repo> [--version TAG] [--asset TEXT] [--name NAME]" }
     }
     let wanted = if spec is .Some(value) { value.clone() } else { "" }
-    tool.do_install(paths, wanted, version, asset_hint, name_override, false)?
+    let (default_source, default_owner) = tool.load_defaults(paths.clone())?
+    let target = tool.parse_target(wanted, default_source, default_owner)?
+    tool.do_install(paths, target, version, asset_hint, name_override, false)?
 }
 
 fn update_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, http.Client }
@@ -185,9 +318,10 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     }
     if args.is_empty() {
         for pkg in state.packages {
+            let target = tool.target_from_state(pkg.clone())
             let _ = tool.do_install(
                 paths,
-                pkg.repo.clone(),
+                target,
                 .None,
                 .None,
                 .Some(pkg.name.clone()),
@@ -203,9 +337,10 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
             fail tool.ToolError.Message { text: "'$wanted' is not installed" }
         }
         let pkg = if index is .Some(at) { state.packages[at].clone() } else { fail tool.ToolError.Message { text: "missing package" } }
+        let target = tool.target_from_state(pkg.clone())
         let _ = tool.do_install(
             paths,
-            pkg.repo.clone(),
+            target,
             .None,
             .None,
             .Some(pkg.name.clone()),
@@ -287,7 +422,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         fail tool.ToolError.Message { text: "installed binary for ${pkg.name} ${version} is missing" }
     }
     tool.set_active_link(paths, pkg.name.clone(), binary)?
-    let updated = tool.PackageState { name: pkg.name.clone(), repo: pkg.repo.clone(), current: version.clone(), versions: pkg.versions.clone(), binary: pkg.binary.clone() }
+    let updated = tool.PackageState { name: pkg.name.clone(), repo: pkg.repo.clone(), source: pkg.source.clone(), current: version.clone(), versions: pkg.versions.clone(), binary: pkg.binary.clone() }
     let next_state = tool.replace_package(state, updated)
     tool.save_state(paths, next_state)?
     std.sys.Stdio.write_out("${pkg.name}: rolled back to ${version}\n")?
@@ -318,7 +453,19 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
 
 pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let paths = tool.paths()?
+    let has_config = std.sys.Fs.exists(paths.config.clone())?
+    let interactive = std.sys.Stdio.is_tty(0)
     if args.is_empty() {
+        if has_config {
+            tool.print_help()?
+            return 0
+        }
+        if interactive {
+            let _ = tool.setup_command(paths, true)?
+            tool.print_help()?
+            return 0
+        }
         tool.print_help()?
         return 2
     }
@@ -331,8 +478,16 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         std.sys.Stdio.write_out("tool ${tool.VERSION}\n")?
         return 0
     }
-    let paths = tool.paths()?
     let rest = args.slice(1, args.len())
+    if command == "setup" {
+        return tool.setup_command(paths, false)?
+    }
+    if command == "config" {
+        return tool.config_command(paths)?
+    }
+    if !has_config && interactive {
+        let _ = tool.setup_command(paths.clone(), true)?
+    }
     if command == "install" {
         tool.install_command(rest, paths)?
     } else if command == "update" {
@@ -394,10 +549,10 @@ test "retains the newest three versions" {
 
 test "replacing a package keeps other packages" {
     let packages: Vec<tool.PackageState> = []
-    packages.push(tool.PackageState { name: "a", repo: "o/a", current: "v1", versions: ["v1"], binary: "a" })
-    packages.push(tool.PackageState { name: "b", repo: "o/b", current: "v1", versions: ["v1"], binary: "b" })
+    packages.push(tool.PackageState { name: "a", repo: "o/a", source: "github".clone(), current: "v1", versions: ["v1"], binary: "a" })
+    packages.push(tool.PackageState { name: "b", repo: "o/b", source: "github".clone(), current: "v1", versions: ["v1"], binary: "b" })
     let state = tool.State { packages: packages }
-    let next = tool.replace_package(state, tool.PackageState { name: "a", repo: "o/a", current: "v2", versions: ["v1", "v2"], binary: "a" })
+    let next = tool.replace_package(state, tool.PackageState { name: "a", repo: "o/a", source: "github".clone(), current: "v2", versions: ["v1", "v2"], binary: "a" })
     assert next.packages.len() == 2
     assert next.packages[0].current == "v2"
     assert next.packages[1].name == "b"

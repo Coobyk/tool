@@ -19,6 +19,22 @@ package-manager layer comes later.
 - Pure Blood: HTTP/TLS, archive decoding, and file writes use Blood's own
   libraries and standard services. No external `curl`, `tar`, or `unzip`.
 
+## Install
+
+```sh
+curl -fsSL https://tool.coobyk.com/install.sh | sh
+```
+
+The installer downloads the latest Linux x86_64 release from GitHub, verifies its
+SHA-256 checksum, and installs `tool` to `~/.local/bin/tool`.
+
+The install page lives in [`web/`](web/) and is deployed at
+`https://tool.coobyk.com` with:
+
+```sh
+wrangler deploy --name tool-site --assets ./web --domains tool.coobyk.com
+```
+
 ## Build
 
 Requires Blood `0.0.20`.
@@ -32,12 +48,19 @@ install -Dm755 tool ~/.local/bin/tool
 
 ## Usage
 
-```sh
-export TOOL_GITHUB_OWNER=Coobyk   # lets you use bare repo names
+On the first interactive run, `tool` asks for a default source and username and
+saves them to `~/.config/tool/config.json`. Re-run the wizard anytime with
+`tool setup`.
 
-tool install Coobyk/btree
+```sh
+tool setup                              # choose default source + username
+tool install btree                      # uses the configured default source
+tool install someuser/someproject       # uses the default source with explicit owner
+tool install gitlab:group/project       # GitLab
+tool install tangled:owner/project      # Tangled
+tool install gitcafe:owner/project      # GitCafe
 tool install btree --version v0.2.1
-tool install Coobyk/btree --asset linux-x86_64
+tool install btree --asset linux-x86_64
 
 tool list
 tool info btree
@@ -50,14 +73,34 @@ tool update          # update every installed project
 tool update btree    # update one project
 ```
 
+Bare package names use the configured default source and username (initially
+`github` / `Coobyk`). `owner/repo` also uses the default source. Prefix another
+source explicitly, e.g. `gitlab:group/project`.
+
+### Sources
+
+| Source | Syntax | Provider |
+| --- | --- | --- |
+| GitHub | `btree`, `owner/repo`, `github:owner/repo` | GitHub Releases API |
+| GitLab | `gitlab:group/project` | GitLab Releases API |
+| Tangled | `tangled:owner/project` | Tangled XRPC + tag artifacts |
+| GitCafe | `gitcafe:owner/project` | GitCafe Releases API |
+
+Known host URLs such as `https://gitlab.com/group/project`,
+`https://tangled.org/owner/project`, or `https://git.cafe/owner/project` are
+accepted too. Releases are always resolved live from the selected forge; there
+is no registry lag.
+
 ### Environment
 
 | Variable | Meaning |
 | --- | --- |
 | `TOOL_HOME` | Version store root (default `~/.local/share/tool`). |
 | `TOOL_BIN_DIR` | Where shims are linked (default `~/.local/bin`). |
-| `TOOL_GITHUB_OWNER` | Default owner for bare repo names. |
-| `GITHUB_TOKEN` | Optional token for private repos and API rate limits. |
+| `TOOL_GITHUB_OWNER` | GitHub owner override (defaults to the username in config). |
+| `GITHUB_TOKEN` | Optional token for GitHub private repos and rate limits. |
+| `GITLAB_TOKEN` | Optional token for GitLab private projects. |
+| `GITCAFE_TOKEN` | Optional token for GitCafe private projects. |
 
 ## Release asset selection
 
@@ -70,7 +113,9 @@ The tool looks for assets whose names contain the OS and architecture:
 - aarch64: `aarch64` or `arm64`
 
 Archives (`.tar.gz`, `.tgz`, `.tar.xz`, `.zip`) are preferred over raw binaries.
-If the naming is unusual, pass `--asset <substring>`.
+If the naming is unusual, pass `--asset <substring>`. If multiple assets tie and
+the selector cannot decide, `tool` prints a numbered list and prompts you to
+choose one interactively.
 ## Version store
 
 Each package gets a directory per installed version:
@@ -87,9 +132,9 @@ Each package gets a directory per installed version:
 ~/.local/bin/btree -> ~/.local/share/tool/packages/btree/v0.2.1/btree
 ```
 
-`state.json` records the repo, current version, retained versions, and binary
-name. Installing a fourth version drops the oldest one. Rollback only switches
-the symlink; it does not re-download anything.
+`state.json` records the source, repo, current version, retained versions, and
+binary name. Installing a fourth version drops the oldest one. Rollback only
+switches the symlink; it does not re-download anything.
 
 ## Why no index yet?
 
@@ -105,7 +150,7 @@ The planned model is:
 3. Optionally auto-discover repos under a GitHub owner when no index entry is
    present.
 
-Right now, `tool install owner/repo` needs no index at all.
+Right now, `tool install btree` needs no index at all.
 
 ## Current limitations
 

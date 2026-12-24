@@ -3,6 +3,7 @@ namespace tool
 pub struct Paths {
     pub data: str
     pub bin: str
+    pub config: str
 }
 
 pub fn paths() -> tool.Paths needs { std.sys.Env } fails { tool.ToolError } {
@@ -22,7 +23,13 @@ pub fn paths() -> tool.Paths needs { std.sys.Env } fails { tool.ToolError } {
     } else {
         std.path.join(home.clone(), ".local/bin")
     }
-    tool.Paths { data: data, bin: bin }
+    let config_parent = if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg) {
+        std.path.join(xdg.clone(), "tool")
+    } else {
+        std.path.join(home.clone(), ".config/tool")
+    }
+    let config = std.path.join(config_parent, "config.json")
+    tool.Paths { data: data, bin: bin, config: config }
 }
 
 pub fn state_path(paths: tool.Paths) -> str {
@@ -58,6 +65,20 @@ pub fn save_state(paths: tool.Paths, state: tool.State) -> () needs { std.sys.Fs
     std.sys.Fs.make_dir_all(paths.data.clone())?
     let text = std.json.encode(state)
     std.sys.Fs.write_atomic(tool.state_path(paths), std.bytes.of_str(text))?
+}
+
+pub fn load_config(paths: tool.Paths) -> Option<tool.Config> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !(std.sys.Fs.exists(paths.config.clone())?) {
+        return .None
+    }
+    let text = std.sys.Fs.read_text(paths.config)?
+    .Some(std.json.decode<tool.Config>(text)?)
+}
+
+pub fn save_config(paths: tool.Paths, config: tool.Config) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.parent(paths.config.clone()) ?? "."
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic(paths.config.clone(), std.bytes.of_str(std.json.encode(config)))?
 }
 
 pub fn find_package(state: tool.State, name: str) -> Option<u64> {

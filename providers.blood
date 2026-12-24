@@ -1,0 +1,368 @@
+namespace tool
+
+@derive(std.Json)
+struct MiniDoc {
+    did: str
+}
+
+@derive(std.Json)
+struct RepoByName {
+    uri: str
+}
+
+@derive(std.Json)
+struct TangledTags {
+    tags: Vec<tool.TangledTag>
+}
+
+@derive(std.Json)
+struct TangledTag {
+    name: str
+    @std.Json(default)
+    artifacts: Vec<tool.TangledArtifact>
+}
+
+@derive(std.Json)
+struct TangledArtifact {
+    uri: str
+    value: tool.TangledArtifactValue
+}
+
+@derive(std.Json)
+struct TangledArtifactValue {
+    name: str
+    artifact: tool.TangledBlob
+}
+
+@derive(std.Json)
+struct TangledBlob {
+    size: u64
+}
+
+@derive(std.Json)
+struct GitLabLink {
+    name: str
+    url: str
+    direct_asset_url: Option<str>
+}
+
+@derive(std.Json)
+struct GitLabAssets {
+    links: Vec<tool.GitLabLink>
+}
+
+@derive(std.Json)
+struct GitLabRelease {
+    tag_name: str
+    name: str
+    assets: tool.GitLabAssets
+}
+
+@derive(std.Json)
+struct GitCafeAsset {
+    id: str
+    name: str
+    size: u64
+}
+
+@derive(std.Json)
+struct GitCafeRelease {
+    id: str
+    @std.Json(rename: "tagName")
+    tag_name: str
+    @std.Json(default)
+    assets: Vec<tool.GitCafeAsset>
+}
+
+fn encode_component(text: str) -> str {
+    text.replace("%", "%25")
+        .replace("/", "%2F")
+        .replace(" ", "%20")
+        .replace("?", "%3F")
+        .replace("#", "%23")
+        .replace(":", "%3A")
+        .replace("@", "%40")
+}
+
+fn apply_auth(move req: http.ClientRequest, source: str) -> http.ClientRequest needs { std.sys.Env } fails { tool.ToolError } {
+    if source == "github" {
+        if std.sys.Env.var("GITHUB_TOKEN") is .Some(token) {
+            try {
+                req.with_header("Authorization", "Bearer ${token.clone()}")?
+            } catch {
+                _ => fail tool.ToolError.Message { text: "invalid GitHub token header" }
+            }
+        } else {
+            req
+        }
+    } else if source == "gitlab" {
+        if std.sys.Env.var("GITLAB_TOKEN") is .Some(token) {
+            try {
+                req.with_header("PRIVATE-TOKEN", token.clone())?
+            } catch {
+                _ => fail tool.ToolError.Message { text: "invalid GitLab token header" }
+            }
+        } else {
+            req
+        }
+    } else if source == "gitcafe" {
+        if std.sys.Env.var("GITCAFE_TOKEN") is .Some(token) {
+            try {
+                req.with_header("Authorization", "Bearer ${token.clone()}")?
+            } catch {
+                _ => fail tool.ToolError.Message { text: "invalid GitCafe token header" }
+            }
+        } else {
+            req
+        }
+    } else {
+        req
+    }
+}
+
+fn api_request(url: str, accept: str, source: str) -> http.ClientRequest needs { std.sys.Env } fails { tool.ToolError } {
+    let req = http.ClientRequest.get(url.clone())
+    let with_accept = try {
+        req.with_header("Accept", accept.clone())?
+    } catch {
+        _ => fail tool.ToolError.Message { text: "invalid HTTP Accept header" }
+    }
+    let with_user_agent = try {
+        with_accept.with_header("User-Agent", "tool")?
+    } catch {
+        _ => fail tool.ToolError.Message { text: "invalid HTTP User-Agent header" }
+    }
+    tool.apply_auth(move with_user_agent, source)?
+}
+
+fn execute_client(req: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { tool.ToolError } {
+    try {
+        http.execute_with_redirects(req, http.RedirectConfig {})?
+    } catch {
+        err => fail tool.ToolError.Message { text: http.ClientError.describe(err) }
+    }
+}
+
+fn response_text(resp: http.ClientResponse, source: str) -> str needs { http.Client } fails { tool.ToolError } {
+    if resp.status < 200 || resp.status >= 300 {
+        fail tool.ToolError.Message { text: "$source returned HTTP ${resp.status}" }
+    }
+    try {
+        resp.text()?
+    } catch {
+        err => fail tool.ToolError.Message { text: http.ClientError.describe(err) }
+    }
+}
+
+fn fetch_text(url: str, source: str, accept: str) -> str needs { http.Client, std.sys.Env } fails { tool.ToolError } {
+    let req = tool.api_request(url, accept, source.clone())?
+    let resp = tool.execute_client(req)?
+    tool.response_text(resp, source)?
+}
+
+fn github_parts(project: str) -> (str, str) fails { tool.ToolError } {
+    let parts = project.split("/")
+    if parts.len() == 2 && !parts[0].is_empty() && !parts[1].is_empty() {
+        return (parts[0].clone(), parts[1].clone())
+    }
+    fail tool.ToolError.Message { text: "invalid GitHub package '$project': expected owner/repo" }
+}
+
+fn fetch_github_release(project: str, version: Option<str>) -> tool.Release needs { http.Client, std.sys.Env } fails { tool.ToolError, std.json.Bad } {
+    let (owner, repo) = tool.github_parts(project)?
+    let url = tool.release_url(owner, repo, version)
+    let text = tool.fetch_text(url, "github".clone(), "application/vnd.github+json")?
+    std.json.decode<tool.Release>(text)?
+}
+
+fn gitlab_asset(link: tool.GitLabLink) -> tool.Asset {
+    let url = if link.direct_asset_url is .Some(direct) { direct.clone() } else { link.url.clone() }
+    tool.Asset { name: link.name.clone(), url: url, size: 0 }
+}
+
+fn gitlab_assets(release: tool.GitLabRelease) -> Vec<tool.Asset> {
+    let assets: Vec<tool.Asset> = []
+    for link in release.assets.links {
+        assets.push(tool.gitlab_asset(link.clone()))
+    }
+    assets
+}
+
+fn fetch_gitlab_release(project: str, version: Option<str>) -> tool.Release needs { http.Client, std.sys.Env } fails { tool.ToolError, std.json.Bad } {
+    let encoded_project = tool.encode_component(project)
+    if version is .Some(tag) {
+        let url = "https://gitlab.com/api/v4/projects/$encoded_project/releases/${tool.encode_component(tag.clone())}"
+        let text = tool.fetch_text(url, "gitlab".clone(), "application/json")?
+        let release = std.json.decode<tool.GitLabRelease>(text)?
+        let assets = tool.gitlab_assets(release)
+        return tool.Release {
+            tag: release.tag_name.clone(),
+            html_url: "https://gitlab.com/$project/-/releases/${release.tag_name}",
+            assets: assets,
+        }
+    }
+    let url = "https://gitlab.com/api/v4/projects/$encoded_project/releases?per_page=1"
+    let text = tool.fetch_text(url, "gitlab".clone(), "application/json")?
+    let releases = std.json.decode<Vec<tool.GitLabRelease>>(text)?
+    if releases.is_empty() {
+        fail tool.ToolError.Message { text: "no GitLab releases found for '$project'" }
+    }
+    let release = releases[0].clone()
+    let assets = tool.gitlab_assets(release)
+    tool.Release {
+        tag: release.tag_name.clone(),
+        html_url: "https://gitlab.com/$project/-/releases/${release.tag_name}",
+        assets: assets,
+    }
+}
+
+fn gitcafe_assets(owner: str, repo: str, release: tool.GitCafeRelease) -> Vec<tool.Asset> {
+    let assets: Vec<tool.Asset> = []
+    for asset in release.assets {
+        let url = "https://git.cafe/api/repos/$owner/$repo/releases/${release.id}/assets/${asset.id}/download"
+        assets.push(tool.Asset { name: asset.name.clone(), url: url, size: asset.size })
+    }
+    assets
+}
+
+fn fetch_gitcafe_release(project: str, version: Option<str>) -> tool.Release needs { http.Client, std.sys.Env } fails { tool.ToolError, std.json.Bad } {
+    let (owner, repo) = tool.github_parts(project)?
+    let base = "https://git.cafe/api/repos/$owner/$repo/releases"
+    let url = if version is .Some(tag) {
+        "$base/tags/${tool.encode_component(tag.clone())}"
+    } else {
+        "$base/latest"
+    }
+    let text = tool.fetch_text(url, "gitcafe".clone(), "application/json")?
+    let release = std.json.decode<tool.GitCafeRelease>(text)?
+    let assets = tool.gitcafe_assets(owner.clone(), repo.clone(), release.clone())
+    tool.Release {
+        tag: release.tag_name.clone(),
+        html_url: "https://git.cafe/$owner/$repo/releases",
+        assets: assets,
+    }
+}
+
+fn at_uri_authority(uri: str) -> Option<str> {
+    if !uri.starts_with("at://") {
+        return .None
+    }
+    let rest = uri[5..uri.len()].clone()
+    let slash = try { rest.find("/")? } catch {
+        std.NotFound { .. } => return .None
+    }
+    if slash == 0 {
+        return .None
+    }
+    .Some(rest[0..slash].clone())
+}
+
+fn last_segment(text: str) -> str {
+    let parts = text.split("/")
+    if parts.is_empty() {
+        return text.clone()
+    }
+    parts[parts.len() - 1].clone()
+}
+
+fn tangled_owner_did(owner: str) -> str needs { http.Client, std.sys.Env } fails { tool.ToolError, std.json.Bad } {
+    if owner.starts_with("did:") {
+        return owner.clone()
+    }
+    let url = "https://api.tangled.org/xrpc/blue.microcosm.identity.resolveMiniDoc?identifier=${tool.encode_component(owner)}"
+    let text = tool.fetch_text(url, "tangled".clone(), "application/json")?
+    let mini = std.json.decode<tool.MiniDoc>(text)?
+    mini.did.clone()
+}
+
+fn tangled_repo_did(owner_did: str, repo: str) -> str needs { http.Client, std.sys.Env } fails { tool.ToolError, std.json.Bad } {
+    let url = "https://api.tangled.org/xrpc/org.tangled.repo.getRepoByName?owner=${tool.encode_component(owner_did)}&name=${tool.encode_component(repo)}"
+    let text = tool.fetch_text(url, "tangled".clone(), "application/json")?
+    let manifest = std.json.decode<tool.RepoByName>(text)?
+    if tool.at_uri_authority(manifest.uri.clone()) is .Some(did) {
+        did.clone()
+    } else {
+        fail tool.ToolError.Message { text: "Tangled returned an invalid repository identifier" }
+    }
+}
+
+fn tangled_tags(repo_did: str) -> Vec<tool.TangledTag> needs { http.Client, std.sys.Env } fails { tool.ToolError, std.json.Bad } {
+    let url = "https://api.tangled.org/xrpc/org.tangled.temp.git.listTags?repo=${tool.encode_component(repo_did)}"
+    let text = tool.fetch_text(url, "tangled".clone(), "application/json")?
+    let result = std.json.decode<tool.TangledTags>(text)?
+    result.tags.clone()
+}
+
+fn fetch_tangled_release(project: str, version: Option<str>) -> tool.Release needs { http.Client, std.sys.Env } fails { tool.ToolError, std.json.Bad } {
+    let parts = project.split("/")
+    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
+        fail tool.ToolError.Message { text: "invalid Tangled package '$project': expected owner/repo" }
+    }
+    let owner = parts[0].clone()
+    let repo = parts[1].clone()
+    let owner_did = tool.tangled_owner_did(owner.clone())?
+    let repo_did = tool.tangled_repo_did(owner_did, repo.clone())?
+    let tags = tool.tangled_tags(repo_did)?
+    if tags.is_empty() {
+        fail tool.ToolError.Message { text: "no Tangled tags found for '$project'" }
+    }
+    let chosen = if version is .Some(wanted) {
+        let found: Option<tool.TangledTag> = .None
+        for tag in tags {
+            if tag.name == wanted {
+                found = .Some(tag.clone())
+            }
+        }
+        if found is .Some(tag) {
+            tag.clone()
+        } else {
+            fail tool.ToolError.Message { text: "Tangled release '$wanted' not found for '$project'" }
+        }
+    } else {
+        tags[0].clone()
+    }
+    let assets: Vec<tool.Asset> = []
+    for artifact in chosen.artifacts {
+        let rkey = tool.last_segment(artifact.uri.clone())
+        let url = "https://tangled.org/$owner/$repo/artifacts/$rkey"
+        assets.push(tool.Asset {
+            name: artifact.value.name.clone(),
+            url: url,
+            size: artifact.value.artifact.size,
+        })
+    }
+    tool.Release {
+        tag: chosen.name.clone(),
+        html_url: "https://tangled.org/$owner/$repo/tags/${chosen.name}",
+        assets: assets,
+    }
+}
+
+/// Resolves one release from the selected forge. Versions are always read live
+/// from the provider so newly published releases are immediately available.
+pub fn fetch_release(target: tool.Target, version: Option<str>) -> tool.Release needs { http.Client, std.sys.Env } fails { tool.ToolError, std.json.Bad } {
+    if target.source == "github" {
+        tool.fetch_github_release(target.project, version)?
+    } else if target.source == "gitlab" {
+        tool.fetch_gitlab_release(target.project, version)?
+    } else if target.source == "tangled" {
+        tool.fetch_tangled_release(target.project, version)?
+    } else if target.source == "gitcafe" {
+        tool.fetch_gitcafe_release(target.project, version)?
+    } else {
+        fail tool.ToolError.Message { text: "unsupported source '${target.source}'" }
+    }
+}
+
+/// Downloads a release asset and returns its bytes.
+pub fn download_asset(url: str, source: str) -> Vec<u8> needs { http.Client, std.sys.Env } fails { tool.ToolError } {
+    let req = http.ClientRequest.get(url).with_max_response_bytes(256 * 1024 * 1024)
+    let authed = tool.apply_auth(req, source)?
+    let resp = tool.execute_client(authed)?
+    if resp.status < 200 || resp.status >= 300 {
+        fail tool.ToolError.Message { text: "download failed with HTTP ${resp.status}" }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(resp.bytes())
+    std.bytes.Bytes.into_vec(move out)
+}
