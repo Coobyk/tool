@@ -1,28 +1,55 @@
 namespace tool
 
-/// Runs curl and returns its stdout, or a readable `ToolError` including curl's stderr.
-fn curl_text(url: str) -> str needs { std.sys.Process, std.sys.Env } fails { tool.ToolError, std.sys.IoError } {
-    let cmd = std.sys.command("curl")
-    std.sys.arg(mut cmd, "-fsSL")
-    std.sys.arg(mut cmd, "-H")
-    std.sys.arg(mut cmd, "Accept: application/vnd.github+json")
-    std.sys.arg(mut cmd, "-H")
-    std.sys.arg(mut cmd, "User-Agent: tool")
+fn client_request(url: str, accept: str) -> http.ClientRequest needs { std.sys.Env } fails { tool.ToolError } {
+    let req = http.ClientRequest.get(url.clone())
+    let with_accept = try {
+        req.with_header("Accept", accept.clone())?
+    } catch {
+        _ => fail tool.ToolError.Message { text: "invalid HTTP Accept header" }
+    }
+    let with_user_agent = try {
+        with_accept.with_header("User-Agent", "tool")?
+    } catch {
+        _ => fail tool.ToolError.Message { text: "invalid HTTP User-Agent header" }
+    }
+    tool.var_headers(move with_user_agent)?
+}
+
+fn var_headers(move req: http.ClientRequest) -> http.ClientRequest needs { std.sys.Env } fails { tool.ToolError } {
     if std.sys.Env.var("GITHUB_TOKEN") is .Some(token) {
-        std.sys.arg(mut cmd, "-H")
-        std.sys.arg(mut cmd, "Authorization: Bearer ${token.clone()}")
+        try {
+            req.with_header("Authorization", "Bearer ${token.clone()}")?
+        } catch {
+            _ => fail tool.ToolError.Message { text: "invalid GitHub token header" }
+        }
+    } else {
+        req
     }
-    std.sys.arg(mut cmd, url.clone())
-    let out = std.sys.Process.run_status(cmd)?
-    let ok = match out.status {
-        .Code(code) => code == 0,
-        _ => false,
+}
+
+fn execute_client(req: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { tool.ToolError } {
+    try {
+        http.execute_with_redirects(req, http.RedirectConfig {})?
+    } catch {
+        err => fail tool.ToolError.Message { text: http.ClientError.describe(err) }
     }
-    if !ok {
-        let detail = if out.stderr.trim().is_empty() { "curl failed" } else { out.stderr.trim().clone() }
-        fail tool.ToolError.Message { text: detail }
+}
+
+fn response_text(resp: http.ClientResponse) -> str needs { http.Client } fails { tool.ToolError } {
+    if resp.status < 200 || resp.status >= 300 {
+        fail tool.ToolError.Message { text: "GitHub returned HTTP ${resp.status}" }
     }
-    out.stdout.clone()
+    try {
+        resp.text()?
+    } catch {
+        err => fail tool.ToolError.Message { text: http.ClientError.describe(err) }
+    }
+}
+
+fn fetch_text(url: str, accept: str) -> str needs { http.Client, std.sys.Env } fails { tool.ToolError } {
+    let req = tool.client_request(url, accept)?
+    let resp = tool.execute_client(req)?
+    tool.response_text(resp)?
 }
 
 /// Resolves one release from the GitHub API. Versions are always read live from
@@ -31,26 +58,21 @@ pub fn fetch_release(
     owner: str,
     repo: str,
     version: Option<str>,
-) -> tool.Release needs { std.sys.Process, std.sys.Env } fails { tool.ToolError, std.sys.IoError, std.json.Bad } {
+) -> tool.Release needs { http.Client, std.sys.Env } fails { tool.ToolError, std.json.Bad } {
     let url = tool.release_url(owner, repo, version)
-    let text = tool.curl_text(url)?
+    let text = tool.fetch_text(url, "application/vnd.github+json")?
     std.json.decode<tool.Release>(text)?
 }
 
-/// Downloads a release asset to `dest`.
-pub fn download_asset(url: str, dest: str) -> () needs { std.sys.Process } fails { tool.ToolError, std.sys.IoError } {
-    let cmd = std.sys.command("curl")
-    std.sys.arg(mut cmd, "-fsSL")
-    std.sys.arg(mut cmd, "-o")
-    std.sys.arg(mut cmd, dest.clone())
-    std.sys.arg(mut cmd, url.clone())
-    let out = std.sys.Process.run_status(cmd)?
-    let ok = match out.status {
-        .Code(code) => code == 0,
-        _ => false,
+/// Downloads a release asset and returns its bytes.
+pub fn download_asset(url: str) -> Vec<u8> needs { http.Client, std.sys.Env } fails { tool.ToolError } {
+    let req = http.ClientRequest.get(url)
+    let authed = tool.var_headers(req)?
+    let resp = tool.execute_client(authed)?
+    if resp.status < 200 || resp.status >= 300 {
+        fail tool.ToolError.Message { text: "download failed with HTTP ${resp.status}" }
     }
-    if !ok {
-        let detail = if out.stderr.trim().is_empty() { "download failed" } else { out.stderr.trim().clone() }
-        fail tool.ToolError.Message { text: detail }
-    }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(resp.bytes())
+    std.bytes.Bytes.into_vec(move out)
 }

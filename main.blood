@@ -91,7 +91,7 @@ fn do_install(
     asset_hint: Option<str>,
     name_override: Option<str>,
     updating: bool,
-) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let state = tool.load_state(paths)?
     let (owner, repo) = tool.parse_repo(spec, tool.default_owner())?
@@ -114,7 +114,8 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
 
     let platform = tool.target_platform()
     let asset = tool.select_asset(release.assets.clone(), asset_hint, platform)?
-    let binary = tool.install_asset(paths, name.clone(), release.tag.clone(), asset)?
+    let asset_data = tool.download_asset(asset.url.clone())?
+    let binary = tool.install_asset(paths, name.clone(), release.tag.clone(), asset.name.clone(), move asset_data)?
     let old_versions = if existing is .Some(index) {
         state.packages[index].versions.clone()
     } else {
@@ -141,7 +142,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     0
 }
 
-fn install_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
+fn install_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let spec: Option<str> = .None
     let version: Option<str> = .None
@@ -175,7 +176,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     tool.do_install(paths, wanted, version, asset_hint, name_override, false)?
 }
 
-fn update_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
+fn update_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let state = tool.load_state(paths)?
     if state.packages.is_empty() {
@@ -315,7 +316,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     0
 }
 
-pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
+pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     if args.is_empty() {
         tool.print_help()?
@@ -355,25 +356,27 @@ fn print_error(text: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(text)
 }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
-    try {
-        tool.dispatch(std.os.args())?
-    } catch {
-        tool.ToolError.Message { text } => {
-            tool.print_error("tool: ${text}")
-            1
-        }
-        std.sys.IoError { .. } => {
-            tool.print_error("tool: filesystem or process operation failed")
-            1
-        }
-        std.json.Bad { .. } => {
-            tool.print_error("tool: GitHub returned a malformed response")
-            1
-        }
-        std.Malformed { .. } => {
-            tool.print_error("tool: invalid UTF-8 in local state")
-            1
+pub fn main() -> u8 {
+    provide { http.Client.Host } {
+        try {
+            tool.dispatch(std.os.args())?
+        } catch {
+            tool.ToolError.Message { text } => {
+                tool.print_error("tool: ${text}")
+                1
+            }
+            std.sys.IoError { .. } => {
+                tool.print_error("tool: filesystem operation failed")
+                1
+            }
+            std.json.Bad { .. } => {
+                tool.print_error("tool: GitHub returned a malformed response")
+                1
+            }
+            std.Malformed { .. } => {
+                tool.print_error("tool: invalid UTF-8 in local state")
+                1
+            }
         }
     }
 }

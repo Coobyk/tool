@@ -16,6 +16,8 @@ package-manager layer comes later.
   the active binary into `~/.local/bin`.
 - Queries GitHub Releases live on every install/update, so a release is
   available immediately without waiting for an index to rebuild.
+- Pure Blood: HTTP/TLS, archive decoding, and file writes use Blood's own
+  libraries and standard services. No external `curl`, `tar`, or `unzip`.
 
 ## Build
 
@@ -69,7 +71,6 @@ The tool looks for assets whose names contain the OS and architecture:
 
 Archives (`.tar.gz`, `.tgz`, `.tar.xz`, `.zip`) are preferred over raw binaries.
 If the naming is unusual, pass `--asset <substring>`.
-
 ## Version store
 
 Each package gets a directory per installed version:
@@ -109,6 +110,6 @@ Right now, `tool install owner/repo` needs no index at all.
 ## Current limitations
 
 - Linux/macOS first; Windows support is planned.
-- Uses `curl`, `tar`, and `unzip` from the host.
+- Supported release shapes: `.tar.gz`, `.tgz`, `.tar.xz`, `.tar`, `.zip`, and raw binaries.
 - No package-manager adapters yet (pacman, apt, winget, brew).
 - Prebuilt assets are installed as-is; source builds are skipped.

@@ -129,8 +129,7 @@ fn asset_arch_score(name: str, arch: str) -> u64 {
 
 fn archive_rank(name: str) -> u64 {
     let lower = std.text.lower(name)
-    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".tar.xz") ||
-        lower.ends_with(".tar.bz2") {
+    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".tar.xz") {
         3
     } else if lower.ends_with(".zip") {
         2

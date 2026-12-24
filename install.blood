@@ -1,34 +1,9 @@
 namespace tool
 
-fn exit_ok(out: std.sys.Output) -> bool {
-    match out.status {
-        .Code(code) => code == 0,
-        _ => false,
-    }
-}
-
-fn fail_command(what: str, out: std.sys.Output) -> () fails { tool.ToolError } {
-    let detail = if out.stderr.trim().is_empty() { "$what failed" } else { out.stderr.trim().clone() }
-    fail tool.ToolError.Message { text: detail }
-}
-
-fn run_checked(args: Vec<str>) -> () needs { std.sys.Process } fails { tool.ToolError, std.sys.IoError } {
-    let cmd = std.sys.command(args[0].clone())
-    for i in 1..args.len() {
-        std.sys.arg(mut cmd, args[i].clone())
-    }
-    let out = std.sys.Process.run_status(cmd)?
-    if !exit_ok(out) {
-        fail_command(args[0].clone(), out)?
-    }
-}
-
-fn chmod_exec(path: str) -> () needs { std.sys.Process } fails { tool.ToolError, std.sys.IoError } {
-    let args: Vec<str> = []
-    args.push("chmod")
-    args.push("755")
-    args.push(path.clone())
-    run_checked(args)?
+pub struct ArchivedFile {
+    pub path: str
+    pub data: Vec<u8>
+    pub executable: bool
 }
 
 pub fn file_name(path: str) -> str {
@@ -39,100 +14,174 @@ pub fn file_name(path: str) -> str {
     }
 }
 
-fn extract_asset(archive: str, extract_dir: str, asset_name: str) -> () needs { std.sys.Fs, std.sys.Process } fails { tool.ToolError, std.sys.IoError } {
-    let lower = std.text.lower(asset_name)
-    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".tar.xz") ||
-        lower.ends_with(".tar.bz2") || lower.ends_with(".tar") {
-        let args: Vec<str> = []
-        args.push("tar")
-        args.push("-xf")
-        args.push(archive.clone())
-        args.push("-C")
-        args.push(extract_dir.clone())
-        run_checked(args)?
-    } else if lower.ends_with(".zip") {
-        let args: Vec<str> = []
-        args.push("unzip")
-        args.push("-q")
-        args.push(archive.clone())
-        args.push("-d")
-        args.push(extract_dir.clone())
-        run_checked(args)?
-    } else {
-        let leaf = tool.file_name(asset_name)
-        let dest = std.path.join(extract_dir.clone(), leaf)
-        let _ = std.sys.Fs.copy_file(archive.clone(), dest)?
+const MAX_DECOMPRESSED: u64 = 256 * 1024 * 1024
+
+fn parse_tar(data: Vec<u8>) -> Vec<tool.ArchivedFile> fails { tool.ToolError } {
+    let reader = tar.Reader.with_options(tar.Options.extract())
+    reader.push(data.view_of())
+    let files: Vec<tool.ArchivedFile> = []
+    let current_path = ""
+    let current_executable = false
+    let current_kind = tar.Kind.Regular
+    let current_data = std.bytes.Bytes.new()
+    let done = false
+    while !done {
+        let step = try { reader.next()? } catch {
+            _ => fail tool.ToolError.Message { text: "invalid tar archive" }
+        }
+        match step {
+            .Entry(header) => {
+                current_path = header.path.clone()
+                current_executable = (header.mode & 0o111) != 0
+                current_kind = match header.kind {
+                    .Regular => tar.Kind.Regular,
+                    .Directory => tar.Kind.Directory,
+                    .Symlink => tar.Kind.Symlink,
+                    .Hardlink => tar.Kind.Hardlink,
+                }
+                current_data.clear()
+            },
+            .Data { at, len } => {
+                let buf = reader.buffer()
+                current_data.push_bytes(buf[at..at + len])
+            },
+            .EntryEnd => {
+                if current_kind is .Regular {
+                    files.push(tool.ArchivedFile {
+                        path: current_path.clone(),
+                        data: std.bytes.Bytes.into_vec(move current_data),
+                        executable: current_executable,
+                    })
+                    current_data = std.bytes.Bytes.new()
+                }
+            },
+            .NeedMore => fail tool.ToolError.Message { text: "truncated tar archive" },
+            .End => done = true,
+        }
+    }
+    files
+}
+
+fn parse_zip(data: Vec<u8>) -> Vec<tool.ArchivedFile> fails { tool.ToolError } {
+    let options = zip.Options.default()
+    let archive = try {
+        zip.Archive.from_bytes_with(data.view_of(), options.clone())?
+    } catch {
+        _ => fail tool.ToolError.Message { text: "invalid zip archive" }
+    }
+    let files: Vec<tool.ArchivedFile> = []
+    for entry in zip.Archive.entries(archive) {
+        if entry.path.ends_with("/") {
+            continue
+        }
+        let bytes = try {
+            zip.Archive.bytes(archive, entry.path.clone(), options.clone())?
+        } catch {
+            _ => fail tool.ToolError.Message { text: "could not read zip entry '${entry.path}'" }
+        }
+        files.push(tool.ArchivedFile {
+            path: entry.path.clone(),
+            data: bytes,
+            executable: ((entry.external_attrs >> 16) & 0o111) != 0,
+        })
+    }
+    files
+}
+
+fn gunzip(data: Vec<u8>) -> Vec<u8> fails { tool.ToolError } {
+    try {
+        std.compress.gzip.decompress(data.view_of(), tool.MAX_DECOMPRESSED)?
+    } catch {
+        _ => fail tool.ToolError.Message { text: "could not decompress gzip archive" }
     }
 }
 
-fn locate_binary(extract_dir: str, package_name: str) -> str needs { std.sys.Fs } fails { tool.ToolError, std.sys.IoError } {
-    let files: Vec<str> = []
-    tool.walk_files(extract_dir, mut files)?
+fn unxz(data: Vec<u8>) -> Vec<u8> fails { tool.ToolError } {
+    try {
+        xz.decompress(data.view_of(), tool.MAX_DECOMPRESSED)?
+    } catch {
+        _ => fail tool.ToolError.Message { text: "could not decompress xz archive" }
+    }
+}
+
+fn archive_files(asset_name: str, move data: Vec<u8>) -> Vec<tool.ArchivedFile> fails { tool.ToolError } {
+    let lower = std.text.lower(asset_name)
+    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        let plain = tool.gunzip(data)?
+        tool.parse_tar(plain)?
+    } else if lower.ends_with(".tar.xz") {
+        let plain = tool.unxz(data)?
+        tool.parse_tar(plain)?
+    } else if lower.ends_with(".tar") {
+        tool.parse_tar(data)?
+    } else if lower.ends_with(".zip") {
+        tool.parse_zip(data)?
+    } else {
+        let file = tool.ArchivedFile { path: tool.file_name(asset_name), data: data, executable: true }
+        let files: Vec<tool.ArchivedFile> = []
+        files.push(file)
+        files
+    }
+}
+
+fn choose_file(files: Vec<tool.ArchivedFile>, package_name: str) -> tool.ArchivedFile fails { tool.ToolError } {
     if files.is_empty() {
         fail tool.ToolError.Message { text: "release archive contains no files" }
     }
-
-    for path in files {
-        if tool.file_name(path.clone()) == package_name && tool.is_executable_file(path.clone()) {
-            return path.clone()
+    for file in files {
+        if tool.file_name(file.path.clone()) == package_name && file.executable {
+            return file.clone()
         }
     }
-    for path in files {
-        if tool.is_executable_file(path.clone()) {
-            return path.clone()
+    for file in files {
+        if tool.file_name(file.path.clone()) == package_name {
+            return file.clone()
         }
     }
-    for path in files {
-        if tool.file_name(path.clone()) == package_name {
-            return path.clone()
+    for file in files {
+        if file.executable {
+            return file.clone()
         }
     }
     if files.len() == 1 {
         return files[0].clone()
     }
-
     let labels: Vec<str> = []
-    for path in files {
-        labels.push(tool.file_name(path.clone()))
+    for file in files {
+        labels.push(tool.file_name(file.path.clone()))
     }
     fail tool.ToolError.Message {
         text: "could not choose a binary from the archive; candidates: ${std.text.join(labels, ", ")}"
     }
 }
 
-/// Downloads, unpacks, and activates `asset` in the version store. Returns the
-/// installed binary's leaf name.
+fn write_executable(path: str, data: Vec<u8>) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open_mode_os(
+        std.path.OsPath.from_str(path.clone()),
+        std.sys.OpenHow.Truncate,
+        0o755,
+    )?
+    defer std.sys.Fs.close_quiet(move fd)
+    let _ = std.sys.Fs.write_all(fd, data.view_of())?
+}
+
+/// Unpacks `asset_data` in memory, picks the binary, and activates it in the
+/// version store. Returns the installed binary's leaf name.
 pub fn install_asset(
     paths: tool.Paths,
     name: str,
     version: str,
-    asset: tool.Asset,
-) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env }
-fails { tool.ToolError, std.sys.IoError } {
-    let tmp_root = std.path.join(paths.data.clone(), "tmp")
-    std.sys.Fs.make_dir_all(tmp_root.clone())?
-    let work = std.path.join(
-        tmp_root.clone(),
-        "${name}-${tool.version_dir_name(version)}",
-    )
-    std.sys.Fs.remove_tree(work.clone())?
-    std.sys.Fs.make_dir_all(work.clone())?
-
-    let archive = std.path.join(work.clone(), std.path.file_name_in(std.path.host_flavor(), asset.name.clone()) ?? "asset")
-    tool.download_asset(asset.url.clone(), archive.clone())?
-    let extract_dir = std.path.join(work.clone(), "extract")
-    std.sys.Fs.make_dir_all(extract_dir.clone())?
-    extract_asset(archive, extract_dir.clone(), asset.name.clone())?
-
-    let source = locate_binary(extract_dir, name.clone())?
-    let binary = tool.file_name(source.clone())
+    asset_name: str,
+    move asset_data: Vec<u8>,
+) -> str needs { std.sys.Fs } fails { tool.ToolError, std.sys.IoError } {
+    let files = tool.archive_files(asset_name, asset_data)?
+    let selected = tool.choose_file(files, name.clone())?
+    let binary = tool.file_name(selected.path.clone())
     let dest_dir = tool.version_dir(paths.clone(), name.clone(), version.clone())
     std.sys.Fs.remove_tree(dest_dir.clone())?
     std.sys.Fs.make_dir_all(dest_dir.clone())?
     let dest = std.path.join(dest_dir, binary.clone())
-    std.sys.Fs.copy_file(source, dest.clone())?
-    chmod_exec(dest.clone())?
+    tool.write_executable(dest.clone(), selected.data)?
     tool.set_active_link(paths, name.clone(), dest)?
-    std.sys.Fs.remove_tree(work)?
     binary
 }
