@@ -124,6 +124,65 @@ fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     (source, username)
 }
 
+fn target_exists(target: tool.Target) -> bool needs { http.Client, std.sys.Env } {
+    try {
+        let _ = tool.fetch_release(target, .None)?
+        true
+    } catch {
+        _ => false
+    }
+}
+
+fn prompt_target(entry: tool.RegistryEntry, default_target: tool.Target) -> tool.Target needs { std.sys.Stdio }
+fails { std.sys.IoError, tool.ToolError } {
+    std.sys.Stdio.write_out("${entry.name} exists in multiple places:\n")?
+    std.sys.Stdio.write_out("  1. registry — ${entry.source}:${entry.repo}\n")?
+    std.sys.Stdio.write_out("  2. default  — ${default_target.source}:${default_target.project}\n")?
+    let answer = tool.input_line("Choose [1-2]: ")?
+    let index = try {
+        std.num.parse_u64(answer)?
+    } catch {
+        _ => fail tool.ToolError.Message { text: "invalid choice '$answer'" }
+    }
+    if index == 1 {
+        tool.Target { source: entry.source.clone(), project: entry.repo.clone() }
+    } else if index == 2 {
+        default_target.clone()
+    } else {
+        fail tool.ToolError.Message { text: "choice must be 1 or 2" }
+    }
+}
+
+fn resolve_install_target(paths: tool.Paths, spec: str) -> tool.Target
+needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, http.Client }
+fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let (default_source, default_owner) = tool.load_defaults(paths)?
+    if tool.is_bare_name(spec.clone()) {
+        let registry = try {
+            tool.fetch_registry()?
+        } catch {
+            _ => tool.Registry { schema: 1, packages: [] }
+        }
+        if tool.registry_lookup(registry, spec.clone()) is .Some(entry) {
+            let registry_target = tool.Target { source: entry.source.clone(), project: entry.repo.clone() }
+            let default_target = tool.parse_target(spec.clone(), default_source.clone(), default_owner.clone())?
+            if registry_target.source == default_target.source && registry_target.project == default_target.project {
+                return registry_target
+            }
+            if tool.target_exists(default_target.clone()) {
+                if std.sys.Stdio.is_tty(0) {
+                    return tool.prompt_target(entry, default_target)?
+                }
+                fail tool.ToolError.Message {
+                    text: "'$spec' exists in the registry (${registry_target.source}:${registry_target.project}) and as your default (${default_target.source}:${default_target.project}); use an explicit target"
+                }
+            }
+            return registry_target
+        }
+    }
+    tool.parse_target(spec, default_source, default_owner)?
+}
+
 fn setup_command(paths: tool.Paths, first_run: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let current = tool.load_config(paths.clone())? ?? tool.default_config()
@@ -304,8 +363,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         fail tool.ToolError.Message { text: "usage: tool install <name | owner/repo> [--version TAG] [--asset TEXT] [--name NAME]" }
     }
     let wanted = if spec is .Some(value) { value.clone() } else { "" }
-    let (default_source, default_owner) = tool.load_defaults(paths.clone())?
-    let target = tool.parse_target(wanted, default_source, default_owner)?
+    let target = tool.resolve_install_target(paths.clone(), wanted)?
     tool.do_install(paths, target, version, asset_hint, name_override, false)?
 }
 

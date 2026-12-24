@@ -338,6 +338,13 @@ fn fetch_tangled_release(project: str, version: Option<str>) -> tool.Release nee
     }
 }
 
+/// Loads the public package registry. It is optional; direct installs still work.
+pub fn fetch_registry() -> tool.Registry needs { http.Client, std.sys.Env } fails { tool.ToolError, std.json.Bad } {
+    let url = tool.registry_url()
+    let text = tool.fetch_text(url, "registry".clone(), "application/json")?
+    std.json.decode<tool.Registry>(text)?
+}
+
 /// Resolves one release from the selected forge. Versions are always read live
 /// from the provider so newly published releases are immediately available.
 pub fn fetch_release(target: tool.Target, version: Option<str>) -> tool.Release needs { http.Client, std.sys.Env } fails { tool.ToolError, std.json.Bad } {

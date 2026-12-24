@@ -51,6 +51,25 @@ pub struct Config {
     pub username: str
 }
 
+@derive(std.Json)
+pub struct RegistryEntry {
+    pub id: str
+    pub name: str
+    pub source: str
+    pub repo: str
+    @std.Json(default)
+    pub description: str
+}
+
+@derive(std.Json)
+pub struct Registry {
+    pub schema: u64
+    @std.Json(default)
+    pub packages: Vec<tool.RegistryEntry>
+}
+
+pub const DEFAULT_REGISTRY_URL: str = "https://raw.githubusercontent.com/Coobyk/registry/main/registry.json"
+
 pub fn default_config() -> tool.Config {
     tool.Config { default_source: "github".clone(), username: tool.GITHUB_OWNER.clone() }
 }
@@ -164,6 +183,23 @@ pub fn parse_target(
         return tool.source_target("gitcafe".clone(), cleaned[9..cleaned.len()].clone(), default_owner)?
     }
     tool.source_target(default_source, cleaned, default_owner)?
+}
+
+pub fn registry_lookup(registry: tool.Registry, name: str) -> Option<tool.RegistryEntry> {
+    for entry in registry.packages {
+        if std.text.eq_ignore_ascii_case(entry.name, name) {
+            return .Some(entry.clone())
+        }
+    }
+    .None
+}
+
+pub fn is_bare_name(spec: str) -> bool {
+    !spec.contains("/") && !spec.contains(":")
+}
+
+pub fn registry_url() -> str needs { std.sys.Env } {
+    std.sys.Env.var("TOOL_REGISTRY_URL") ?? tool.DEFAULT_REGISTRY_URL.clone()
 }
 
 pub fn valid_package_name(name: str) -> bool {
@@ -360,6 +396,17 @@ test "package targets" {
     assert url_target.project == "group/project"
     let bad = try { tool.parse_target("a/b/c", "github".clone(), tool.GITHUB_OWNER)? } catch { tool.ToolError.Message { .. } => tool.Target { source: "", project: "" } }
     assert bad.project.is_empty()
+}
+
+test "registry lookup and bare names" {
+    let packages: Vec<tool.RegistryEntry> = []
+    packages.push(tool.RegistryEntry { id: "01966f4c-6d7b-7d31-9d02-6c3f0e5b8a11".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "".clone() })
+    let registry = tool.Registry { schema: 1, packages: packages }
+    let found = tool.registry_lookup(registry, "BTREE")
+    assert found is .Some(entry) && entry.repo == "Coobyk/btree"
+    assert tool.is_bare_name("btree")
+    assert !tool.is_bare_name("owner/repo")
+    assert !tool.is_bare_name("gitlab:owner/repo")
 }
 
 test "select linux x86_64 archive" {

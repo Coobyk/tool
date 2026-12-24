@@ -73,9 +73,14 @@ tool update          # update every installed project
 tool update btree    # update one project
 ```
 
-Bare package names use the configured default source and username (initially
-`github` / `Coobyk`). `owner/repo` also uses the default source. Prefix another
-source explicitly, e.g. `gitlab:group/project`.
+Bare package names first check the public registry at
+`https://raw.githubusercontent.com/Coobyk/registry/main/registry.json`, then use
+the configured default source and username. If both resolve to different
+projects, `tool` prompts you to choose. `owner/repo` uses the default source;
+prefix another source explicitly, e.g. `gitlab:group/project`.
+
+Registry contributions are made by PR to
+[`Coobyk/registry`](https://github.com/Coobyk/registry).
 
 ### Sources
 
@@ -98,6 +103,7 @@ is no registry lag.
 | `TOOL_HOME` | Version store root (default `~/.local/share/tool`). |
 | `TOOL_BIN_DIR` | Where shims are linked (default `~/.local/bin`). |
 | `TOOL_GITHUB_OWNER` | GitHub owner override (defaults to the username in config). |
+| `TOOL_REGISTRY_URL` | Override the package registry URL. |
 | `GITHUB_TOKEN` | Optional token for GitHub private repos and rate limits. |
 | `GITLAB_TOKEN` | Optional token for GitLab private projects. |
 | `GITCAFE_TOKEN` | Optional token for GitCafe private projects. |
