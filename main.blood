@@ -495,13 +495,11 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     if index is .None {
         fail tool.ToolError.Message { text: "'$name' is not installed" }
     }
+    let pkg = if index is .Some(at) { state.packages[at].clone() } else { fail tool.ToolError.Message { text: "missing package" } }
     std.sys.Fs.remove_tree(tool.package_root(paths.clone(), name.clone()))?
-    let link = tool.link_path(paths.clone(), name.clone())
+    let link = tool.active_command_path(paths.clone(), name.clone(), pkg.binary.clone())
     if std.sys.Fs.exists(link.clone())? {
-        let stat = std.sys.Fs.stat(link.clone())?
-        if stat.kind is .Symlink {
-            std.sys.Fs.remove(link.clone())?
-        }
+        std.sys.Fs.remove(link.clone())?
     }
     let next_state = tool.remove_package(state, name.clone())
     tool.save_state(paths, next_state)?

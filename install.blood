@@ -128,19 +128,35 @@ fn choose_file(files: Vec<tool.ArchivedFile>, package_name: str) -> tool.Archive
     if files.is_empty() {
         fail tool.ToolError.Message { text: "release archive contains no files" }
     }
+    let is_windows = std.os.target() is .Windows
+    let wanted = std.text.lower(package_name.clone())
+    let preferred = if is_windows { "${wanted}.exe" } else { wanted.clone() }
     for file in files {
-        if tool.file_name(file.path.clone()) == package_name && file.executable {
+        let leaf = std.text.lower(tool.file_name(file.path.clone()))
+        if leaf == preferred && (file.executable || is_windows) {
             return file.clone()
         }
     }
     for file in files {
-        if tool.file_name(file.path.clone()) == package_name {
+        if std.text.lower(tool.file_name(file.path.clone())) == preferred {
+            return file.clone()
+        }
+    }
+    for file in files {
+        if std.text.lower(tool.file_name(file.path.clone())) == wanted {
             return file.clone()
         }
     }
     for file in files {
         if file.executable {
             return file.clone()
+        }
+    }
+    if is_windows {
+        for file in files {
+            if std.text.lower(tool.file_name(file.path.clone())).ends_with(".exe") {
+                return file.clone()
+            }
         }
     }
     if files.len() == 1 {

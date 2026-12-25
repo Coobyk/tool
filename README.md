@@ -21,12 +21,21 @@ package-manager layer comes later.
 
 ## Install
 
+Linux:
+
 ```sh
 curl -fsSL https://tool.coobyk.com/install.sh | sh
 ```
 
-The installer downloads the latest Linux x86_64 release from GitHub, verifies its
-SHA-256 checksum, and installs `tool` to `~/.local/bin/tool`.
+Windows PowerShell:
+
+```powershell
+irm https://tool.coobyk.com/install.ps1 | iex
+```
+
+The installer downloads the latest release from GitHub, verifies its SHA-256
+checksum, and installs `tool` to `~/.local/bin` on Linux or
+`%LOCALAPPDATA%\tool\bin` on Windows.
 
 The install page lives in [`web/`](web/) and is deployed at
 `https://tool.coobyk.com` with:

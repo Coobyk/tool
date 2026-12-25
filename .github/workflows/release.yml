@@ -14,7 +14,7 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  build-linux:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -33,14 +33,59 @@ jobs:
           cp tool dist/tool-linux-x86_64/tool
           cp README.md dist/tool-linux-x86_64/README.md
           (cd dist && tar -czf tool-linux-x86_64.tar.gz tool-linux-x86_64 && sha256sum tool-linux-x86_64.tar.gz > tool-linux-x86_64.tar.gz.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Blood
+        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.20
+      - name: Fetch packages
+        run: blood pkg fetch
+      - name: Test
+        run: blood test
+      - name: Build release
+        run: blood build --release -o tool.exe
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\tool-windows-x86_64 | Out-Null
+          Copy-Item tool.exe dist\tool-windows-x86_64\tool.exe
+          Copy-Item README.md dist\tool-windows-x86_64\README.md
+          Compress-Archive -Path dist\tool-windows-x86_64 -DestinationPath dist\tool-windows-x86_64.zip -Force
+          $hash = (Get-FileHash dist\tool-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  tool-windows-x86_64.zip" | Set-Content dist\tool-windows-x86_64.zip.sha256 -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+
+  publish:
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
         run: |
           set -euo pipefail
+          files=(
+            dist/tool-linux-x86_64.tar.gz
+            dist/tool-linux-x86_64.tar.gz.sha256
+            dist/tool-windows-x86_64.zip
+            dist/tool-windows-x86_64.zip.sha256
+          )
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/tool-linux-x86_64.tar.gz dist/tool-linux-x86_64.tar.gz.sha256 --clobber
+            gh release upload "$TAG" "${files[@]}" --clobber
           else
-            gh release create "$TAG" dist/tool-linux-x86_64.tar.gz dist/tool-linux-x86_64.tar.gz.sha256 --title "tool $TAG" --generate-notes
+            gh release create "$TAG" "${files[@]}" --title "tool $TAG" --generate-notes
           fi

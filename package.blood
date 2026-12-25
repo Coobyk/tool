@@ -1,6 +1,6 @@
 Package {
     name: "tool"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "tool.main"
     toolchain: "0.0.20"
     grants: [
