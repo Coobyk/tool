@@ -38,12 +38,16 @@ checksum, and installs `tool` to `~/.local/bin` on Linux or
 `%LOCALAPPDATA%\tool\bin` on Windows. The Windows installer updates the user
 `PATH` and the current session automatically.
 
-The install page lives in [`web/`](web/) and is deployed at
-`https://tool.coobyk.com` with:
+The install page and cached GitHub API live in `web/` and [`src/worker.js`](src/worker.js),
+and are deployed at `https://tool.coobyk.com` with:
 
 ```sh
-wrangler deploy --name tool-site --assets ./web --domains tool.coobyk.com
+wrangler deploy
+wrangler secret put GITHUB_TOKEN
 ```
+
+`GITHUB_TOKEN` is optional for public repos but avoids unauthenticated GitHub API
+limits. The cache endpoint is available under `/github/repos/...`.
 
 ## Build
 
@@ -88,9 +92,12 @@ tool update btree    # update one project
 
 Bare package names first check the public registry at
 `https://raw.githubusercontent.com/Coobyk/registry/main/registry.json`, then use
-the configured default source and username. If both resolve to different
-projects, `tool` prompts you to choose. `owner/repo` uses the default source;
-prefix another source explicitly, e.g. `gitlab:group/project`.
+the configured default source and username. Registry entries pin a reviewed
+release tag, which `tool install` and `tool update` use automatically; pass
+`--version` to explicitly install another release. If both the registry and your
+default resolve to different projects, `tool` prompts you to choose. `owner/repo`
+uses the default source; prefix another source explicitly, e.g.
+`gitlab:group/project`.
 
 `tool update` also checks the registry's `tool` entry and replaces its own
 executable when a newer release exists. Automatic updates never downgrade an
@@ -98,6 +105,14 @@ installed package; use an explicit `--version` to install an older release.
 
 Registry contributions are made by PR to
 [`Coobyk/registry`](https://github.com/Coobyk/registry).
+
+### GitHub API cache
+
+The Worker in [`src/worker.js`](src/worker.js) exposes a cached, read-only
+release endpoint at `https://tool.coobyk.com/github/repos/...` and is used by
+default for GitHub release metadata. Set `TOOL_GITHUB_API=https://api.github.com`
+to bypass it. Set a Worker secret named `GITHUB_TOKEN` for authenticated
+upstream requests.
 
 ### Sources
 
@@ -121,6 +136,7 @@ is no registry lag.
 | `TOOL_BIN_DIR` | Where shims are linked (default `~/.local/bin`). |
 | `TOOL_GITHUB_OWNER` | GitHub owner override (defaults to the username in config). |
 | `TOOL_REGISTRY_URL` | Override the package registry URL. |
+| `TOOL_GITHUB_API` | Override the GitHub API base URL (defaults to `https://tool.coobyk.com/github`; use `https://api.github.com` to bypass the cache). |
 | `GITHUB_TOKEN` | Optional token for GitHub private repos and higher API rate limits. |
 | `GH_TOKEN` | Fallback for `GITHUB_TOKEN` on GitHub requests. |
 | `GITLAB_TOKEN` | Optional token for GitLab private projects. |

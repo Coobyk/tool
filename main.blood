@@ -136,7 +136,31 @@ fn target_exists(target: tool.Target) -> bool needs { http.Client, std.sys.Env }
     }
 }
 
-fn prompt_target(entry: tool.RegistryEntry, default_target: tool.Target) -> tool.Target needs { std.sys.Stdio }
+struct ResolvedTarget {
+    target: tool.Target,
+    version: Option<str>,
+}
+
+fn registry_pin(entry: tool.RegistryEntry) -> Option<str> {
+    if entry.version.is_empty() {
+        .None
+    } else {
+        .Some(entry.version.clone())
+    }
+}
+
+fn choose_install_version(
+    explicit: Option<str>,
+    pinned: Option<str>,
+) -> (Option<str>, bool) {
+    if explicit is .Some(value) {
+        (Option.Some(value.clone()), true)
+    } else {
+        (pinned.clone(), false)
+    }
+}
+
+fn prompt_target(entry: tool.RegistryEntry, default_target: tool.Target) -> tool.ResolvedTarget needs { std.sys.Stdio }
 fails { std.sys.IoError, tool.ToolError } {
     std.sys.Stdio.write_out("${entry.name} exists in multiple places:\n")?
     std.sys.Stdio.write_out("  1. registry — ${entry.source}:${entry.repo}\n")?
@@ -148,29 +172,28 @@ fails { std.sys.IoError, tool.ToolError } {
         _ => fail tool.ToolError.Message { text: "invalid choice '$answer'" }
     }
     if index == 1 {
-        tool.Target { source: entry.source.clone(), project: entry.repo.clone() }
+        tool.ResolvedTarget {
+            target: tool.Target { source: entry.source.clone(), project: entry.repo.clone() },
+            version: tool.registry_pin(entry),
+        }
     } else if index == 2 {
-        default_target.clone()
+        tool.ResolvedTarget { target: default_target.clone(), version: .None }
     } else {
         fail tool.ToolError.Message { text: "choice must be 1 or 2" }
     }
 }
 
-fn resolve_install_target(paths: tool.Paths, spec: str) -> tool.Target
+fn resolve_install_target(paths: tool.Paths, spec: str) -> tool.ResolvedTarget
 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let (default_source, default_owner) = tool.load_defaults(paths)?
     if tool.is_bare_name(spec.clone()) {
-        let registry = try {
-            tool.fetch_registry()?
-        } catch {
-            _ => tool.Registry { schema: 1, packages: [] }
-        }
+        let registry = tool.fetch_registry()?
         if tool.registry_lookup(registry, spec.clone()) is .Some(entry) {
             let registry_target = tool.Target { source: entry.source.clone(), project: entry.repo.clone() }
             let default_target = tool.parse_target(spec.clone(), default_source.clone(), default_owner.clone())?
             if registry_target.source == default_target.source && registry_target.project == default_target.project {
-                return registry_target
+                return tool.ResolvedTarget { target: registry_target, version: tool.registry_pin(entry) }
             }
             if tool.target_exists(default_target.clone()) {
                 if std.sys.Stdio.is_tty(0) {
@@ -180,10 +203,10 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
                     text: "'$spec' exists in the registry (${registry_target.source}:${registry_target.project}) and as your default (${default_target.source}:${default_target.project}); use an explicit target"
                 }
             }
-            return registry_target
+            return tool.ResolvedTarget { target: registry_target, version: tool.registry_pin(entry) }
         }
     }
-    tool.parse_target(spec, default_source, default_owner)?
+    tool.ResolvedTarget { target: tool.parse_target(spec, default_source, default_owner)?, version: .None }
 }
 
 fn setup_command(paths: tool.Paths, first_run: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env }
@@ -249,6 +272,20 @@ fn target_from_state(pkg: tool.PackageState) -> tool.Target {
     tool.Target { source: source, project: pkg.repo.clone() }
 }
 
+fn registry_pin_for(registry: tool.Registry, pkg: tool.PackageState) -> Option<str> {
+    if tool.registry_lookup(registry, pkg.name) is .Some(entry) {
+        let source_matches = if pkg.source.is_empty() {
+            entry.source == "github"
+        } else {
+            entry.source == pkg.source
+        }
+        if source_matches && entry.repo == pkg.repo {
+            return tool.registry_pin(entry)
+        }
+    }
+    .None
+}
+
 fn prompt_asset(candidates: Vec<tool.Asset>) -> tool.Asset needs { std.sys.Stdio } fails { std.sys.IoError, tool.ToolError } {
     std.sys.Stdio.eprintln("Multiple release assets found:")
     for i in 0..candidates.len() {
@@ -281,6 +318,7 @@ fn do_install(
     paths: tool.Paths,
     target: tool.Target,
     version: Option<str>,
+    explicit_version: bool,
     asset_hint: Option<str>,
     name_override: Option<str>,
     updating: bool,
@@ -302,13 +340,13 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         }
         return 0
     }
-    if existing is .Some(index) && version.is_none() &&
+    if existing is .Some(index) && !explicit_version &&
         tool.version_gt(state.packages[index].current.clone(), release.tag.clone()) {
         let current = state.packages[index].current.clone()
         if updating {
-            std.sys.Stdio.write_out("${name}: latest release ${release.tag} is older than installed ${current}; skipping\n")?
+            std.sys.Stdio.write_out("${name}: release ${release.tag} is older than installed ${current}; skipping\n")?
         } else {
-            std.sys.Stdio.write_out("${name}: latest release ${release.tag} is older than installed ${current}; use --version to downgrade\n")?
+            std.sys.Stdio.write_out("${name}: release ${release.tag} is older than installed ${current}; use --version to downgrade\n")?
         }
         return 0
     }
@@ -376,24 +414,23 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         fail tool.ToolError.Message { text: "usage: tool install <name | owner/repo> [--version TAG] [--asset TEXT] [--name NAME]" }
     }
     let wanted = if spec is .Some(value) { value.clone() } else { "" }
-    let target = tool.resolve_install_target(paths.clone(), wanted)?
-    tool.do_install(paths, target, version, asset_hint, name_override, false)?
+    let resolved = tool.resolve_install_target(paths.clone(), wanted)?
+    let (chosen_version, explicit_version) = tool.choose_install_version(version, resolved.version)
+    tool.do_install(paths, resolved.target, chosen_version, explicit_version, asset_hint, name_override, false)?
 }
 
 fn self_update(paths: tool.Paths) -> bool
 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.json.Bad } {
-    let registry = try {
-        tool.fetch_registry()?
-    } catch {
-        _ => tool.Registry { schema: 1, packages: [] }
-    }
+    let registry = tool.fetch_registry()?
+    let pinned: Option<str> = .None
     let target = if tool.registry_lookup(registry, "tool".clone()) is .Some(entry) {
+        pinned = tool.registry_pin(entry)
         tool.Target { source: entry.source.clone(), project: entry.repo.clone() }
     } else {
         tool.Target { source: "github".clone(), project: "Coobyk/tool".clone() }
     }
-    let release = tool.fetch_release(target.clone(), .None)?
+    let release = tool.fetch_release(target.clone(), pinned)?
     if !tool.version_gt(release.tag.clone(), tool.VERSION.clone()) {
         std.sys.Stdio.write_out("tool: already up to date (${tool.VERSION})\n")?
         return false
@@ -413,6 +450,7 @@ fn update_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, s
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let _ = tool.self_update(paths.clone())?
     let state = tool.load_state(paths)?
+    let registry = tool.fetch_registry()?
     if state.packages.is_empty() {
         if args.is_empty() {
             std.sys.Stdio.write_out("no packages installed\n")?
@@ -428,10 +466,12 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     if args.is_empty() {
         for pkg in state.packages {
             let target = tool.target_from_state(pkg.clone())
+            let pin = tool.registry_pin_for(registry, pkg.clone())
             let _ = tool.do_install(
                 paths,
                 target,
-                .None,
+                pin,
+                false,
                 .None,
                 .Some(pkg.name.clone()),
                 true,
@@ -450,10 +490,12 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         }
         let pkg = if index is .Some(at) { state.packages[at].clone() } else { fail tool.ToolError.Message { text: "missing package" } }
         let target = tool.target_from_state(pkg.clone())
+        let pin = tool.registry_pin_for(registry, pkg.clone())
         let _ = tool.do_install(
             paths,
             target,
-            .None,
+            pin,
+            false,
             .None,
             .Some(pkg.name.clone()),
             true,
@@ -527,12 +569,12 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         return 0
     }
     std.sys.Stdio.write_out(
-        "${tool.pad_right("NAME", 22)} ${tool.pad_right("SOURCE", 10)} ${tool.pad_right("REPO", 30)} ${tool.pad_right("STATUS", 10)} DESCRIPTION\n"
+        "${tool.pad_right("NAME", 22)} ${tool.pad_right("SOURCE", 10)} ${tool.pad_right("VERSION", 10)} ${tool.pad_right("REPO", 30)} ${tool.pad_right("STATUS", 10)} DESCRIPTION\n"
     )?
     for entry in entries {
         let status = if tool.package_installed(state, entry.name) { "installed" } else { "" }
         std.sys.Stdio.write_out(
-            "${tool.pad_right(entry.name, 22)} ${tool.pad_right(entry.source, 10)} ${tool.pad_right(entry.repo, 30)} ${tool.pad_right(status, 10)} ${entry.description}\n"
+            "${tool.pad_right(entry.name, 22)} ${tool.pad_right(entry.source, 10)} ${tool.pad_right(entry.version, 10)} ${tool.pad_right(entry.repo, 30)} ${tool.pad_right(status, 10)} ${entry.description}\n"
         )?
     }
     0
@@ -555,7 +597,7 @@ enum TuiAction {
     Quit,
     UpdateSelf,
     UpdateAll,
-    Install { source: str, repo: str, name: str },
+    Install { source: str, repo: str, name: str, version: Option<str> },
     Update { name: str },
     Remove { name: str },
     Rollback { name: str },
@@ -685,7 +727,8 @@ fn tui_render(
                 let entry = entries[i].clone()
                 let marker = if i == selected { "> " } else { "  " }
                 let status = if tool.package_installed(state, entry.name) { " [installed]" } else { "" }
-                let line = "${marker}${entry.name}${status}  ${entry.source}:${entry.repo}"
+                let version = if entry.version.is_empty() { "" } else { " @${entry.version}" }
+                let line = "${marker}${entry.name}${version}${status}  ${entry.source}:${entry.repo}"
                 if !entry.description.is_empty() && cols > line.len() + 3 {
                     let remaining = cols - line.len() - 2
                     line.push("  ")
@@ -824,7 +867,7 @@ fails { std.sys.IoError } {
                 if entry.name == "tool" {
                     return .UpdateSelf
                 }
-                return .Install { source: entry.source.clone(), repo: entry.repo.clone(), name: entry.name.clone() }
+                return .Install { source: entry.source.clone(), repo: entry.repo.clone(), name: entry.name.clone(), version: tool.registry_pin(entry) }
             }
         } else if key is .UpdateAll {
             return .UpdateAll
@@ -858,24 +901,13 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
             0
         }
         .UpdateAll => tool.update_command([], paths)?,
-        .Install { source, repo, name } => {
+        .Install { source, repo, name, version } => {
             let state = tool.load_state(paths)?
             let updating = tool.find_package(state, name).is_some()
             let target = tool.Target { source: source.clone(), project: repo.clone() }
-            tool.do_install(paths, target, .None, .None, .Some(name.clone()), updating)?
+            tool.do_install(paths, target, version, false, .None, .Some(name.clone()), updating)?
         }
-        .Update { name } => {
-            let state = tool.load_state(paths)?
-            let index = tool.find_package(state, name)
-            if index is .None {
-                std.sys.Stdio.write_out("'$name' is not installed\n")?
-                return 1
-            }
-            let at = if index is .Some(value) { value } else { 0 }
-            let pkg = state.packages[at].clone()
-            let target = tool.target_from_state(pkg)
-            tool.do_install(paths, target, .None, .None, .Some(pkg.name), true)?
-        }
+        .Update { name } => tool.update_command([name.clone()], paths)?,
         .Remove { name } => tool.remove_command([name.clone()], paths)?,
         .Rollback { name } => tool.rollback_command([name.clone()], paths)?,
     }
@@ -1120,8 +1152,8 @@ test "replacing a package keeps other packages" {
 
 test "registry matching filters and sorts entries" {
     let packages: Vec<tool.RegistryEntry> = []
-    packages.push(tool.RegistryEntry { id: "2".clone(), name: "spectra".clone(), source: "github".clone(), repo: "Coobyk/spectra".clone(), description: "terminal color helper".clone() })
-    packages.push(tool.RegistryEntry { id: "1".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "disk usage".clone() })
+    packages.push(tool.RegistryEntry { id: "2".clone(), name: "spectra".clone(), source: "github".clone(), repo: "Coobyk/spectra".clone(), description: "terminal color helper".clone(), version: "v9.9.9".clone() })
+    packages.push(tool.RegistryEntry { id: "1".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "disk usage".clone(), version: "".clone() })
     let registry = tool.Registry { schema: 1, packages: packages }
     let all = tool.registry_matches(registry.clone(), "".clone())
     assert all.len() == 2
@@ -1130,6 +1162,25 @@ test "registry matching filters and sorts entries" {
     assert found.len() == 1
     assert found[0].name == "spectra"
     assert tool.registry_matches(registry, "missing".clone()).len() == 0
+}
+
+test "registry pins match the installed source and repo" {
+    let packages: Vec<tool.RegistryEntry> = []
+    packages.push(tool.RegistryEntry { id: "1".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "disk usage".clone(), version: "v0.2.1".clone() })
+    let registry = tool.Registry { schema: 1, packages: packages }
+    let pkg = tool.PackageState { name: "btree", repo: "Coobyk/btree", source: "github".clone(), current: "v0.2.0", versions: ["v0.2.0"], binary: "btree" }
+    assert tool.registry_pin_for(registry.clone(), pkg.clone()) is .Some(pin) && pin == "v0.2.1"
+    let other = tool.PackageState { name: "btree", repo: "someone/btree", source: "github".clone(), current: "v0.2.0", versions: ["v0.2.0"], binary: "btree" }
+    assert tool.registry_pin_for(registry, other) is .None
+}
+
+test "explicit versions override registry pins" {
+    let (pinned, pinned_explicit) = tool.choose_install_version(.None, .Some("v0.2.0".clone()))
+    assert pinned is .Some(value) && value == "v0.2.0"
+    assert !pinned_explicit
+    let (explicit, explicit_flag) = tool.choose_install_version(.Some("v0.1.0".clone()), .Some("v0.2.0".clone()))
+    assert explicit is .Some(value) && value == "v0.1.0"
+    assert explicit_flag
 }
 
 test "tui key parsing handles arrows and controls" {

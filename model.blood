@@ -59,6 +59,8 @@ pub struct RegistryEntry {
     pub repo: str
     @std.Json(default)
     pub description: str
+    @std.Json(default)
+    pub version: str
 }
 
 @derive(std.Json)
@@ -69,6 +71,7 @@ pub struct Registry {
 }
 
 pub const DEFAULT_REGISTRY_URL: str = "https://raw.githubusercontent.com/Coobyk/registry/main/registry.json"
+pub const DEFAULT_GITHUB_API: str = "https://tool.coobyk.com/github"
 
 pub fn default_config() -> tool.Config {
     tool.Config { default_source: "github".clone(), username: tool.GITHUB_OWNER.clone() }
@@ -200,6 +203,15 @@ pub fn is_bare_name(spec: str) -> bool {
 
 pub fn registry_url() -> str needs { std.sys.Env } {
     std.sys.Env.var("TOOL_REGISTRY_URL") ?? tool.DEFAULT_REGISTRY_URL.clone()
+}
+
+pub fn github_api_base() -> str needs { std.sys.Env } {
+    let raw = std.sys.Env.var("TOOL_GITHUB_API") ?? tool.DEFAULT_GITHUB_API.clone()
+    if raw.ends_with("/") {
+        raw[0..raw.len() - 1].clone()
+    } else {
+        raw
+    }
 }
 
 fn version_part(parts: Vec<str>, index: u64) -> Option<u64> {
@@ -401,8 +413,8 @@ pub fn choose_asset(
     tool.AssetChoice { selected: .None, candidates: candidates }
 }
 
-pub fn release_url(owner: str, repo: str, version: Option<str>) -> str {
-    let base = "https://api.github.com/repos/$owner/$repo/releases"
+pub fn release_url(owner: str, repo: str, version: Option<str>) -> str needs { std.sys.Env } {
+    let base = "${tool.github_api_base()}/repos/$owner/$repo/releases"
     if version is .Some(tag) {
         "$base/tags/${tag.replace("/", "%2F")}"
     } else {
@@ -447,7 +459,7 @@ test "version comparison" {
 
 test "registry lookup and bare names" {
     let packages: Vec<tool.RegistryEntry> = []
-    packages.push(tool.RegistryEntry { id: "01966f4c-6d7b-7d31-9d02-6c3f0e5b8a11".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "".clone() })
+    packages.push(tool.RegistryEntry { id: "01966f4c-6d7b-7d31-9d02-6c3f0e5b8a11".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "".clone(), version: "".clone() })
     let registry = tool.Registry { schema: 1, packages: packages }
     let found = tool.registry_lookup(registry, "BTREE")
     assert found is .Some(entry) && entry.repo == "Coobyk/btree"
