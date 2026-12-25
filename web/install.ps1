@@ -51,11 +51,21 @@ try {
     Copy-Item $exe.FullName $dest -Force
     Write-Host "Installed tool to $dest"
 
-    $current = [Environment]::GetEnvironmentVariable("Path", "User")
-    if (($current -split ';') -notcontains $binDir) {
-        Write-Host "Add $binDir to your PATH:"
-        Write-Host "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';$binDir', 'User')"
-        Write-Host "Then open a new terminal."
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    $entries = if ($userPath) {
+        @($userPath -split ';' | Where-Object { $_ -ne '' })
+    } else {
+        @()
+    }
+    if ($entries -notcontains $binDir) {
+        $newPath = ($entries + $binDir) -join ';'
+        [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
+        Write-Host "Added $binDir to your user PATH."
+    } else {
+        Write-Host "$binDir is already on your user PATH."
+    }
+    if (($env:Path -split ';') -notcontains $binDir) {
+        $env:Path = "$env:Path;$binDir"
     }
 
     Write-Host "Run 'tool --help' to get started."
