@@ -1,6 +1,6 @@
 namespace tool
 
-const VERSION: str = "0.1.4"
+const VERSION: str = "0.1.5"
 
 fn print_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("tool - install and update your release packages\n")?
@@ -412,7 +412,15 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let _ = tool.self_update(paths.clone())?
     let state = tool.load_state(paths)?
     if state.packages.is_empty() {
-        std.sys.Stdio.write_out("no packages installed\n")?
+        if args.is_empty() {
+            std.sys.Stdio.write_out("no packages installed\n")?
+            return 0
+        }
+        for i in 0..args.len() {
+            if args[i] != "tool" {
+                fail tool.ToolError.Message { text: "'${args[i]}' is not installed" }
+            }
+        }
         return 0
     }
     if args.is_empty() {
@@ -433,6 +441,9 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         let wanted = args[i].clone()
         let index = tool.find_package(state, wanted.clone())
         if index is .None {
+            if wanted == "tool" {
+                continue
+            }
             fail tool.ToolError.Message { text: "'$wanted' is not installed" }
         }
         let pkg = if index is .Some(at) { state.packages[at].clone() } else { fail tool.ToolError.Message { text: "missing package" } }
