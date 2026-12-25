@@ -308,6 +308,23 @@ fn registry_pin_for(registry: tool.Registry, pkg: tool.PackageState) -> Option<s
     .None
 }
 
+fn sync_optional_commands(
+    paths: tool.Paths,
+    old_commands: Vec<str>,
+    new_commands: Vec<str>,
+    executable: str,
+    desktop: bool,
+) -> () needs { std.sys.Fs } fails { tool.ToolError, std.sys.IoError } {
+    for command in old_commands {
+        if !new_commands.contains(command.clone()) {
+            tool.remove_optional_command(paths.clone(), command)?
+        }
+    }
+    for command in new_commands {
+        tool.link_optional_command(paths.clone(), command.clone(), executable.clone(), desktop)?
+    }
+}
+
 fn prompt_asset(candidates: Vec<tool.Asset>) -> tool.Asset needs { std.sys.Stdio } fails { std.sys.IoError, tool.ToolError } {
     std.sys.Stdio.eprintln("Multiple release assets found:")
     for i in 0..candidates.len() {
@@ -354,12 +371,32 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     }
     let desktop = if entry is .Some(value) { tool.is_desktop_entry(value.clone()) } else { false }
     let description = if entry is .Some(value) { value.description.clone() } else { "" }
+    let commands: Vec<str> = if entry is .Some(value) {
+        value.commands.clone()
+    } else {
+        let empty: Vec<str> = []
+        empty
+    }
     let existing = tool.find_package(state, name)
+    let old_commands: Vec<str> = if existing is .Some(index) {
+        state.packages[index].commands.clone()
+    } else {
+        let empty: Vec<str> = []
+        empty
+    }
 
     let release = tool.fetch_release(target.clone(), version)?
     if existing is .Some(index) && state.packages[index].current == release.tag {
+        let pkg = state.packages[index].clone()
+        let executable_path = tool.binary_path(paths.clone(), pkg.name.clone(), pkg.current.clone(), pkg.binary.clone())
+        tool.sync_optional_commands(
+            paths.clone(),
+            pkg.commands.clone(),
+            commands.clone(),
+            executable_path,
+            desktop,
+        )?
         if desktop {
-            let pkg = state.packages[index].clone()
             tool.activate_desktop(
                 paths.clone(),
                 pkg.name.clone(),
@@ -429,6 +466,8 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         empty
     }
     let versions = tool.retained_versions(old_versions, release.tag.clone())
+    let executable_path = tool.binary_path(paths.clone(), name.clone(), release.tag.clone(), binary.clone())
+    tool.sync_optional_commands(paths.clone(), old_commands, commands.clone(), executable_path, desktop)?
     let pkg = tool.PackageState {
         name: name.clone(),
         repo: target.project.clone(),
@@ -438,6 +477,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         binary: binary.clone(),
         kind: if desktop { "desktop".clone() } else { "".clone() },
         description: description.clone(),
+        commands: commands.clone(),
     }
     let next_state = tool.replace_package(state, pkg)
     tool.prune_dirs(paths, name.clone(), versions)?
@@ -1094,7 +1134,10 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
             pkg.description.clone(),
         )?
     } else {
-        tool.set_active_link(paths.clone(), pkg.name.clone(), binary)?
+        tool.set_active_link(paths.clone(), pkg.name.clone(), binary.clone())?
+    }
+    for command in pkg.commands.clone() {
+        tool.link_optional_command(paths.clone(), command, binary.clone(), pkg.kind == "desktop")?
     }
     let updated = tool.PackageState {
         name: pkg.name.clone(),
@@ -1105,6 +1148,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         binary: pkg.binary.clone(),
         kind: pkg.kind.clone(),
         description: pkg.description.clone(),
+        commands: pkg.commands.clone(),
     }
     let next_state = tool.replace_package(state, updated)
     tool.save_state(paths, next_state)?
@@ -1128,6 +1172,9 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         if std.sys.Fs.exists(link.clone())? {
             std.sys.Fs.remove(link.clone())?
         }
+    }
+    for command in pkg.commands.clone() {
+        tool.remove_optional_command(paths.clone(), command)?
     }
     std.sys.Fs.remove_tree(tool.package_root(paths.clone(), name.clone()))?
     let next_state = tool.remove_package(state, name.clone())
@@ -1238,10 +1285,10 @@ test "retains the newest three versions" {
 
 test "replacing a package keeps other packages" {
     let packages: Vec<tool.PackageState> = []
-    packages.push(tool.PackageState { name: "a", repo: "o/a", source: "github".clone(), current: "v1", versions: ["v1"], binary: "a", kind: "".clone(), description: "".clone() })
-    packages.push(tool.PackageState { name: "b", repo: "o/b", source: "github".clone(), current: "v1", versions: ["v1"], binary: "b", kind: "".clone(), description: "".clone() })
+    packages.push(tool.PackageState { name: "a", repo: "o/a", source: "github".clone(), current: "v1", versions: ["v1"], binary: "a", kind: "".clone(), description: "".clone(), commands: Vec.new<str>() })
+    packages.push(tool.PackageState { name: "b", repo: "o/b", source: "github".clone(), current: "v1", versions: ["v1"], binary: "b", kind: "".clone(), description: "".clone(), commands: Vec.new<str>() })
     let state = tool.State { packages: packages }
-    let next = tool.replace_package(state, tool.PackageState { name: "a", repo: "o/a", source: "github".clone(), current: "v2", versions: ["v1", "v2"], binary: "a", kind: "".clone(), description: "".clone() })
+    let next = tool.replace_package(state, tool.PackageState { name: "a", repo: "o/a", source: "github".clone(), current: "v2", versions: ["v1", "v2"], binary: "a", kind: "".clone(), description: "".clone(), commands: Vec.new<str>() })
     assert next.packages.len() == 2
     assert next.packages[0].current == "v2"
     assert next.packages[1].name == "b"
@@ -1249,8 +1296,8 @@ test "replacing a package keeps other packages" {
 
 test "registry matching filters and sorts entries" {
     let packages: Vec<tool.RegistryEntry> = []
-    packages.push(tool.RegistryEntry { id: "2".clone(), name: "spectra".clone(), source: "github".clone(), repo: "Coobyk/spectra".clone(), description: "terminal color helper".clone(), version: "v9.9.9".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone() })
-    packages.push(tool.RegistryEntry { id: "1".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "disk usage".clone(), version: "".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone() })
+    packages.push(tool.RegistryEntry { id: "2".clone(), name: "spectra".clone(), source: "github".clone(), repo: "Coobyk/spectra".clone(), description: "terminal color helper".clone(), version: "v9.9.9".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), commands: Vec.new<str>() })
+    packages.push(tool.RegistryEntry { id: "1".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "disk usage".clone(), version: "".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), commands: Vec.new<str>() })
     let registry = tool.Registry { schema: 1, packages: packages }
     let all = tool.registry_matches(registry.clone(), "".clone())
     assert all.len() == 2
@@ -1263,11 +1310,11 @@ test "registry matching filters and sorts entries" {
 
 test "registry pins match the installed source and repo" {
     let packages: Vec<tool.RegistryEntry> = []
-    packages.push(tool.RegistryEntry { id: "1".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "disk usage".clone(), version: "v0.2.1".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone() })
+    packages.push(tool.RegistryEntry { id: "1".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "disk usage".clone(), version: "v0.2.1".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), commands: Vec.new<str>() })
     let registry = tool.Registry { schema: 1, packages: packages }
-    let pkg = tool.PackageState { name: "btree", repo: "Coobyk/btree", source: "github".clone(), current: "v0.2.0", versions: ["v0.2.0"], binary: "btree", kind: "".clone(), description: "".clone() }
+    let pkg = tool.PackageState { name: "btree", repo: "Coobyk/btree", source: "github".clone(), current: "v0.2.0", versions: ["v0.2.0"], binary: "btree", kind: "".clone(), description: "".clone(), commands: Vec.new<str>() }
     assert tool.registry_pin_for(registry.clone(), pkg.clone()) is .Some(pin) && pin == "v0.2.1"
-    let other = tool.PackageState { name: "btree", repo: "someone/btree", source: "github".clone(), current: "v0.2.0", versions: ["v0.2.0"], binary: "btree", kind: "".clone(), description: "".clone() }
+    let other = tool.PackageState { name: "btree", repo: "someone/btree", source: "github".clone(), current: "v0.2.0", versions: ["v0.2.0"], binary: "btree", kind: "".clone(), description: "".clone(), commands: Vec.new<str>() }
     assert tool.registry_pin_for(registry, other) is .None
 }
 
@@ -1297,6 +1344,7 @@ test "desktop windows asset hint selects the portable build" {
         asset_linux: "",
         asset_windows: "windows-x86_64-portable",
         asset_macos: "",
+        commands: Vec.new<str>(),
     }
     let platform = tool.Platform { os: "windows".clone(), arch: "x86_64".clone() }
     let hint = tool.registry_asset_hint(entry, platform.clone())
