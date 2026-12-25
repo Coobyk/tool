@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Set up Blood
-        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.20
+        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.22
       - name: Fetch packages
         run: blood pkg fetch
       - name: Test
@@ -43,7 +43,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Set up Blood
-        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.20
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = Join-Path $env:RUNNER_TEMP "blood-win.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "blood-win"
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-windows-x86_64.zip" -OutFile $zip -UseBasicParsing
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $dir "bin")
+      - name: Ensure LLVM
+        shell: pwsh
+        run: |
+          $llvm = "C:\Program Files\LLVM\bin"
+          if (-not (Test-Path (Join-Path $llvm "clang.exe"))) {
+            choco install llvm --no-progress -y
+          }
+          if (Test-Path $llvm) {
+            Add-Content -Path $env:GITHUB_PATH -Value $llvm
+          }
       - name: Fetch packages
         run: blood pkg fetch
       - name: Test

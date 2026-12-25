@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Set up Blood
-        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.20
+        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.22
       - name: Fetch packages
         run: blood pkg fetch
       - name: Check
