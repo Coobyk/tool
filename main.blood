@@ -1,6 +1,6 @@
 namespace tool
 
-const VERSION: str = "0.1.2"
+const VERSION: str = "0.1.3"
 
 fn print_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("tool - install and update your release packages\n")?
@@ -446,12 +446,19 @@ fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     0
 }
 
-fn info_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env }
+fn info_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let name = tool.package_arg(args, 0, "package name")?
     let state = tool.load_state(paths)?
     let index = tool.find_package(state, name.clone())
     if index is .None {
+        if name == "tool" {
+            let binary = std.sys.Process.self_path()?
+            std.sys.Stdio.write_out(
+                "name: tool\nrepo: Coobyk/tool\nsource: github\ncurrent: ${tool.VERSION}\nbinary: ${binary}\nself: true\n"
+            )?
+            return 0
+        }
         fail tool.ToolError.Message { text: "'$name' is not installed" }
     }
     let pkg = if index is .Some(at) { state.packages[at].clone() } else { fail tool.ToolError.Message { text: "missing package" } }
