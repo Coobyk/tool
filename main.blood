@@ -2,6 +2,17 @@ namespace tool
 
 const VERSION: str = "0.1.11"
 
+fn display_version(value: str) -> str {
+    if value.is_empty() {
+        return ""
+    }
+    if value.starts_with("v") || value.starts_with("V") {
+        value.clone()
+    } else {
+        "v${value}"
+    }
+}
+
 fn print_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("tool - install and update your release packages\n")?
     std.sys.Stdio.write_out("\nUsage:\n")?
@@ -269,7 +280,7 @@ fn print_installed(paths: tool.Paths, state: tool.State) needs { std.sys.Stdio }
         return
     }
     for pkg in state.packages {
-        std.sys.Stdio.write_out("${pkg.name}  ${pkg.current}  ${pkg.repo}\n")?
+        std.sys.Stdio.write_out("${pkg.name}  ${tool.display_version(pkg.current)}  ${pkg.repo}\n")?
     }
 }
 
@@ -462,9 +473,9 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
             )?
         }
         if updating {
-            std.sys.Stdio.write_out("${name}: already up to date (${release.tag})\n")?
+            std.sys.Stdio.write_out("${name}: already up to date (${tool.display_version(release.tag.clone())})\n")?
         } else {
-            std.sys.Stdio.write_out("${name}: already installed (${release.tag})\n")?
+            std.sys.Stdio.write_out("${name}: already installed (${tool.display_version(release.tag.clone())})\n")?
         }
         return 0
     }
@@ -472,9 +483,13 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         tool.version_gt(state.packages[index].current.clone(), release.tag.clone()) {
         let current = state.packages[index].current.clone()
         if updating {
-            std.sys.Stdio.write_out("${name}: release ${release.tag} is older than installed ${current}; skipping\n")?
+            std.sys.Stdio.write_out(
+                "${name}: release ${tool.display_version(release.tag.clone())} is older than installed ${tool.display_version(current)}; skipping\n"
+            )?
         } else {
-            std.sys.Stdio.write_out("${name}: release ${release.tag} is older than installed ${current}; use --version to downgrade\n")?
+            std.sys.Stdio.write_out(
+                "${name}: release ${tool.display_version(release.tag.clone())} is older than installed ${tool.display_version(current)}; use --version to downgrade\n"
+            )?
         }
         return 0
     }
@@ -540,9 +555,9 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     tool.save_state(paths, next_state)?
 
     if updating {
-        std.sys.Stdio.write_out("${name}: updated to ${release.tag}\n")?
+        std.sys.Stdio.write_out("${name}: updated to ${tool.display_version(release.tag.clone())}\n")?
     } else {
-        std.sys.Stdio.write_out("installed ${name} ${release.tag} -> ${paths.bin}/${name}\n")?
+        std.sys.Stdio.write_out("installed ${name} ${tool.display_version(release.tag.clone())} -> ${paths.bin}/${name}\n")?
     }
     0
 }
@@ -596,7 +611,7 @@ fails { tool.ToolError, std.sys.IoError, std.json.Bad } {
     }
     let release = tool.fetch_release(target.clone(), pinned)?
     if !tool.version_gt(release.tag.clone(), tool.VERSION.clone()) {
-        std.sys.Stdio.write_out("tool: already up to date (${tool.VERSION})\n")?
+        std.sys.Stdio.write_out("tool: already up to date (${tool.display_version(tool.VERSION.clone())})\n")?
         return false
     }
     let platform = tool.target_platform()
@@ -606,7 +621,9 @@ fails { tool.ToolError, std.sys.IoError, std.json.Bad } {
     let selected = tool.extract_binary(asset.name.clone(), move data, "tool".clone())?
     let current = std.sys.Process.self_path()?
     tool.replace_executable(current, selected.data)?
-    std.sys.Stdio.write_out("tool: updated to ${release.tag} (restart to use the new version)\n")?
+    std.sys.Stdio.write_out(
+        "tool: updated to ${tool.display_version(release.tag.clone())} (restart to use the new version)\n"
+    )?
     true
 }
 
@@ -742,7 +759,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     for entry in entries {
         let status = if tool.package_installed(state, entry.name) { "installed" } else { "" }
         std.sys.Stdio.write_out(
-            "${tool.pad_right(entry.name, 22)} ${tool.pad_right(entry.source, 10)} ${tool.pad_right(entry.version, 10)} ${tool.pad_right(entry.repo, 30)} ${tool.pad_right(status, 10)} ${entry.description}\n"
+            "${tool.pad_right(entry.name, 22)} ${tool.pad_right(entry.source, 10)} ${tool.pad_right(tool.display_version(entry.version), 10)} ${tool.pad_right(entry.repo, 30)} ${tool.pad_right(status, 10)} ${entry.description}\n"
         )?
     }
     0
@@ -880,7 +897,7 @@ fn tui_render(
                 for i in scroll..end {
                     let pkg = packages[i].clone()
                     let marker = if i == selected { "> " } else { "  " }
-                    let line = "${marker}${pkg.name}  ${pkg.current}  ${pkg.source}:${pkg.repo}"
+                    let line = "${marker}${pkg.name}  ${tool.display_version(pkg.current)}  ${pkg.source}:${pkg.repo}"
                     out.push(tool.truncate_text(line, cols))
                     out.push("\n")
                 }
@@ -895,7 +912,7 @@ fn tui_render(
                 let entry = entries[i].clone()
                 let marker = if i == selected { "> " } else { "  " }
                 let status = if tool.package_installed(state, entry.name) { " [installed]" } else { "" }
-                let version = if entry.version.is_empty() { "" } else { " @${entry.version}" }
+                let version = if entry.version.is_empty() { "" } else { " @${tool.display_version(entry.version)}" }
                 let line = "${marker}${entry.name}${version}${status}  ${entry.source}:${entry.repo}"
                 if !entry.description.is_empty() && cols > line.len() + 3 {
                     let remaining = cols - line.len() - 2
@@ -1119,7 +1136,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         if name == "tool" {
             let binary = std.sys.Process.self_path()?
             std.sys.Stdio.write_out(
-                "name: tool\nrepo: Coobyk/tool\nsource: github\ncurrent: ${tool.VERSION}\nbinary: ${binary}\nself: true\n"
+                "name: tool\nrepo: Coobyk/tool\nsource: github\ncurrent: ${tool.display_version(tool.VERSION.clone())}\nbinary: ${binary}\nself: true\n"
             )?
             return 0
         }
@@ -1127,7 +1144,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     }
     let pkg = if index is .Some(at) { state.packages[at].clone() } else { fail tool.ToolError.Message { text: "missing package" } }
     std.sys.Stdio.write_out(
-        "name: ${pkg.name}\nrepo: ${pkg.repo}\ncurrent: ${pkg.current}\nbinary: ${tool.binary_path(paths.clone(), pkg.name.clone(), pkg.current.clone(), pkg.binary.clone())}\n"
+        "name: ${pkg.name}\nrepo: ${pkg.repo}\ncurrent: ${tool.display_version(pkg.current)}\nbinary: ${tool.binary_path(paths.clone(), pkg.name.clone(), pkg.current.clone(), pkg.binary.clone())}\n"
     )?
     0
 }
@@ -1143,7 +1160,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let pkg = if index is .Some(at) { state.packages[at].clone() } else { fail tool.ToolError.Message { text: "missing package" } }
     for version in pkg.versions {
         let marker = if version == pkg.current { "*" } else { " " }
-        std.sys.Stdio.write_out("$marker ${version}\n")?
+        std.sys.Stdio.write_out("$marker ${tool.display_version(version)}\n")?
     }
     0
 }
@@ -1208,7 +1225,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     }
     let next_state = tool.replace_package(state, updated)
     tool.save_state(paths, next_state)?
-    std.sys.Stdio.write_out("${pkg.name}: rolled back to ${version}\n")?
+    std.sys.Stdio.write_out("${pkg.name}: rolled back to ${tool.display_version(version)}\n")?
     0
 }
 
@@ -1263,7 +1280,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         return 0
     }
     if command == "--version" || command == "version" {
-        std.sys.Stdio.write_out("tool ${tool.VERSION}\n")?
+        std.sys.Stdio.write_out("tool ${tool.display_version(tool.VERSION.clone())}\n")?
         return 0
     }
     let rest = args.slice(1, args.len())
