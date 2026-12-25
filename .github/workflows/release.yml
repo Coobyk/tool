@@ -101,8 +101,8 @@ jobs:
             dist/tool-windows-x86_64.zip
             dist/tool-windows-x86_64.zip.sha256
           )
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${files[@]}" --clobber
+          if gh release view "$TAG" -R Coobyk/tool >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" -R Coobyk/tool --clobber
           else
-            gh release create "$TAG" "${files[@]}" --title "tool $TAG" --generate-notes
+            gh release create "$TAG" "${files[@]}" -R Coobyk/tool --title "tool $TAG" --generate-notes
           fi
