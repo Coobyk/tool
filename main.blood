@@ -1,6 +1,6 @@
 namespace tool
 
-const VERSION: str = "0.1.0"
+const VERSION: str = "0.1.2"
 
 fn print_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("tool - install and update your release packages\n")?
@@ -19,6 +19,7 @@ fn print_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("into $$TOOL_BIN_DIR (default ~/.local/bin). The last three versions are kept.\n")?
     std.sys.Stdio.write_out("Default source and username are set by `tool setup`.\n")?
     std.sys.Stdio.write_out("Sources: github, gitlab, tangled, gitcafe. Use e.g. gitlab:owner/repo.\n")?
+    std.sys.Stdio.write_out("`tool update` also updates tool itself when a newer release exists.\n")?
 }
 
 fn print_paths(paths: tool.Paths) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -367,8 +368,38 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     tool.do_install(paths, target, version, asset_hint, name_override, false)?
 }
 
-fn update_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, http.Client }
+fn self_update(paths: tool.Paths) -> bool
+needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, http.Client }
+fails { tool.ToolError, std.sys.IoError, std.json.Bad } {
+    let registry = try {
+        tool.fetch_registry()?
+    } catch {
+        _ => tool.Registry { schema: 1, packages: [] }
+    }
+    let target = if tool.registry_lookup(registry, "tool".clone()) is .Some(entry) {
+        tool.Target { source: entry.source.clone(), project: entry.repo.clone() }
+    } else {
+        tool.Target { source: "github".clone(), project: "Coobyk/tool".clone() }
+    }
+    let release = tool.fetch_release(target.clone(), .None)?
+    if !tool.version_gt(release.tag.clone(), tool.VERSION.clone()) {
+        std.sys.Stdio.write_out("tool: already up to date (${tool.VERSION})\n")?
+        return false
+    }
+    let platform = tool.target_platform()
+    let choice = tool.choose_asset(release.assets.clone(), .None, platform)?
+    let asset = if choice.selected is .Some(selected) { selected.clone() } else { tool.prompt_asset(choice.candidates)? }
+    let data = tool.download_asset(asset.url.clone(), target.source.clone())?
+    let selected = tool.extract_binary(asset.name.clone(), move data, "tool".clone())?
+    let current = std.sys.Process.self_path()?
+    tool.replace_executable(current, selected.data)?
+    std.sys.Stdio.write_out("tool: updated to ${release.tag} (restart to use the new version)\n")?
+    true
+}
+
+fn update_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let _ = tool.self_update(paths.clone())?
     let state = tool.load_state(paths)?
     if state.packages.is_empty() {
         std.sys.Stdio.write_out("no packages installed\n")?
@@ -507,7 +538,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     0
 }
 
-pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, http.Client }
+pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let paths = tool.paths()?
     let has_config = std.sys.Fs.exists(paths.config.clone())?

@@ -181,6 +181,76 @@ fn write_executable(path: str, data: Vec<u8>) -> () needs { std.sys.Fs } fails {
     let _ = std.sys.Fs.write_all(fd, data.view_of())?
 }
 
+pub fn extract_binary(
+    asset_name: str,
+    move asset_data: Vec<u8>,
+    package_name: str,
+) -> tool.ArchivedFile fails { tool.ToolError } {
+    let files = tool.archive_files(asset_name, move asset_data)?
+    tool.choose_file(files, package_name)?
+}
+
+/// Replaces the running executable with new bytes. ON POSIX this is an atomic
+/// rename. On Windows the old executable is moved aside first.
+pub fn replace_executable(current: str, data: Vec<u8>) -> () needs { std.sys.Fs } fails { tool.ToolError, std.sys.IoError } {
+    let next = "${current}.new"
+    if std.sys.Fs.exists(next.clone())? {
+        std.sys.Fs.remove_tree(next.clone())?
+    }
+    tool.write_executable(next.clone(), data)?
+    if std.os.target() is .Windows {
+        let old = "${current}.old"
+        if std.sys.Fs.exists(old.clone())? {
+            let _ = try {
+                std.sys.Fs.remove_tree(old.clone())?
+                true
+            } catch {
+                _ => false
+            }
+        }
+        let moved: bool = try {
+            std.sys.Fs.rename(current.clone(), old.clone())?
+            true
+        } catch {
+            _ => false
+        }
+        if !moved {
+            let _ = try {
+                std.sys.Fs.remove_tree(next.clone())?
+                true
+            } catch {
+                _ => false
+            }
+            fail tool.ToolError.Message {
+                text: "could not replace the running tool.exe; close other tool processes and retry"
+            }
+        }
+        let installed: bool = try {
+            std.sys.Fs.rename(next.clone(), current.clone())?
+            true
+        } catch {
+            _ => false
+        }
+        if !installed {
+            let _ = try {
+                std.sys.Fs.rename(old.clone(), current.clone())?
+                true
+            } catch {
+                _ => false
+            }
+            fail tool.ToolError.Message { text: "could not install the new tool.exe" }
+        }
+        let _ = try {
+            std.sys.Fs.remove_tree(old.clone())?
+            true
+        } catch {
+            _ => false
+        }
+    } else {
+        std.sys.Fs.rename(next.clone(), current)?
+    }
+}
+
 /// Unpacks `asset_data` in memory, picks the binary, and activates it in the
 /// version store. Returns the installed binary's leaf name.
 pub fn install_asset(
@@ -190,8 +260,7 @@ pub fn install_asset(
     asset_name: str,
     move asset_data: Vec<u8>,
 ) -> str needs { std.sys.Fs } fails { tool.ToolError, std.sys.IoError } {
-    let files = tool.archive_files(asset_name, asset_data)?
-    let selected = tool.choose_file(files, name.clone())?
+    let selected = tool.extract_binary(asset_name, move asset_data, name.clone())?
     let binary = tool.file_name(selected.path.clone())
     let dest_dir = tool.version_dir(paths.clone(), name.clone(), version.clone())
     std.sys.Fs.remove_tree(dest_dir.clone())?

@@ -89,6 +89,9 @@ the configured default source and username. If both resolve to different
 projects, `tool` prompts you to choose. `owner/repo` uses the default source;
 prefix another source explicitly, e.g. `gitlab:group/project`.
 
+`tool update` also checks the registry's `tool` entry and replaces its own
+executable when a newer release exists.
+
 Registry contributions are made by PR to
 [`Coobyk/registry`](https://github.com/Coobyk/registry).
 

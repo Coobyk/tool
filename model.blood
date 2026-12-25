@@ -202,6 +202,46 @@ pub fn registry_url() -> str needs { std.sys.Env } {
     std.sys.Env.var("TOOL_REGISTRY_URL") ?? tool.DEFAULT_REGISTRY_URL.clone()
 }
 
+fn version_part(parts: Vec<str>, index: u64) -> Option<u64> {
+    if index >= parts.len() {
+        return .Some(0)
+    }
+    let value = try {
+        std.num.parse_u64(parts[index].clone())?
+    } catch {
+        _ => return .None
+    }
+    .Some(value)
+}
+
+/// True when `candidate` is a newer semantic version than `current`.
+pub fn version_gt(candidate: str, current: str) -> bool {
+    let left = if candidate.starts_with("v") || candidate.starts_with("V") {
+        candidate[1..candidate.len()].clone()
+    } else {
+        candidate.clone()
+    }
+    let right = if current.starts_with("v") || current.starts_with("V") {
+        current[1..current.len()].clone()
+    } else {
+        current.clone()
+    }
+    let a = left.split(".")
+    let b = right.split(".")
+    let count = std.num.max(a.len(), b.len())
+    for i in 0..count {
+        let av = tool.version_part(a.clone(), i) ?? return false
+        let bv = tool.version_part(b.clone(), i) ?? return false
+        if av > bv {
+            return true
+        }
+        if av < bv {
+            return false
+        }
+    }
+    false
+}
+
 pub fn valid_package_name(name: str) -> bool {
     !name.is_empty() && !name.contains("/") && !name.contains("\\") && name != "." && name != ".."
 }
@@ -396,6 +436,13 @@ test "package targets" {
     assert url_target.project == "group/project"
     let bad = try { tool.parse_target("a/b/c", "github".clone(), tool.GITHUB_OWNER)? } catch { tool.ToolError.Message { .. } => tool.Target { source: "", project: "" } }
     assert bad.project.is_empty()
+}
+
+test "version comparison" {
+    assert tool.version_gt("v0.1.2", "0.1.1")
+    assert tool.version_gt("0.2.0", "v0.1.99")
+    assert !tool.version_gt("v0.1.1", "0.1.1")
+    assert !tool.version_gt("v0.1.0", "0.1.1")
 }
 
 test "registry lookup and bare names" {
