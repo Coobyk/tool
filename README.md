@@ -121,7 +121,8 @@ is no registry lag.
 | `TOOL_BIN_DIR` | Where shims are linked (default `~/.local/bin`). |
 | `TOOL_GITHUB_OWNER` | GitHub owner override (defaults to the username in config). |
 | `TOOL_REGISTRY_URL` | Override the package registry URL. |
-| `GITHUB_TOKEN` | Optional token for GitHub private repos and rate limits. |
+| `GITHUB_TOKEN` | Optional token for GitHub private repos and higher API rate limits. |
+| `GH_TOKEN` | Fallback for `GITHUB_TOKEN` on GitHub requests. |
 | `GITLAB_TOKEN` | Optional token for GitLab private projects. |
 | `GITCAFE_TOKEN` | Optional token for GitCafe private projects. |
 

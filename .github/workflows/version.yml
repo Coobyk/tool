@@ -1,0 +1,61 @@
+name: Version
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  bump:
+    if: ${{ !contains(github.event.head_commit.message, '[skip ci]') }}
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compute next patch version
+        id: version
+        run: |
+          set -euo pipefail
+          current=$(sed -n -E 's/^[[:space:]]*version:[[:space:]]*"([^"]+)".*/\1/p' package.blood | head -n1)
+          if [[ -z "$current" ]]; then
+            echo "Could not read current version from package.blood" >&2
+            exit 1
+          fi
+          IFS=. read -r major minor patch <<< "$current"
+          if [[ ! "$major" =~ ^[0-9]+$ || ! "$minor" =~ ^[0-9]+$ || ! "$patch" =~ ^[0-9]+$ ]]; then
+            echo "Unsupported version format: $current" >&2
+            exit 1
+          fi
+          next="${major}.${minor}.$((patch + 1))"
+          echo "tag=v${next}" >> "$GITHUB_OUTPUT"
+      - name: Update version files
+        env:
+          NEXT_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${NEXT_TAG#v}"
+          sed -i -E "s/^([[:space:]]*version:[[:space:]]*\")[^\"]+(\".*)$/\1${version}\2/" package.blood
+          sed -i -E "s/^(const VERSION: str = \")[^\"]+(\".*)$/\1${version}\2/" main.blood
+          grep -q "version: \"${version}\"" package.blood
+          grep -q "const VERSION: str = \"${version}\"" main.blood
+      - name: Commit and tag version
+        env:
+          NEXT_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.blood main.blood
+          git commit -m "chore: release ${NEXT_TAG} [skip ci]"
+          git tag "$NEXT_TAG"
+          git push origin HEAD:main
+          git push origin "$NEXT_TAG"
+
+  release:
+    needs: bump
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.bump.outputs.tag }}

@@ -6,6 +6,12 @@ struct MiniDoc {
 }
 
 @derive(std.Json)
+struct ApiMessage {
+    @std.Json(default)
+    message: str
+}
+
+@derive(std.Json)
 struct RepoByName {
     uri: str
 }
@@ -92,6 +98,12 @@ fn apply_auth(move req: http.ClientRequest, source: str) -> http.ClientRequest n
             } catch {
                 _ => fail tool.ToolError.Message { text: "invalid GitHub token header" }
             }
+        } else if std.sys.Env.var("GH_TOKEN") is .Some(token) {
+            try {
+                req.with_header("Authorization", "Bearer ${token.clone()}")?
+            } catch {
+                _ => fail tool.ToolError.Message { text: "invalid GitHub token header" }
+            }
         } else {
             req
         }
@@ -143,9 +155,37 @@ fn execute_client(req: http.ClientRequest) -> http.ClientResponse needs { http.C
     }
 }
 
+fn response_error(resp: http.ClientResponse, source: str) -> tool.ToolError {
+    if resp.retry_after_secs() is .Some(seconds) {
+        return tool.ToolError.Message { text: "$source rate limited; retry in ${seconds}s" }
+    }
+    if source == "github" && (resp.status == 403 || resp.status == 429) &&
+        resp.header("x-ratelimit-remaining") is .Some("0") {
+        return tool.ToolError.Message {
+            text: "github API rate limit exceeded; set GITHUB_TOKEN (or GH_TOKEN) and retry"
+        }
+    }
+    let body = try {
+        resp.text()?
+    } catch {
+        _ => ""
+    }
+    let detail = try {
+        let parsed = std.json.decode<tool.ApiMessage>(body)?
+        parsed.message
+    } catch {
+        std.json.Bad { .. } => ""
+    }
+    if detail.is_empty() {
+        tool.ToolError.Message { text: "$source returned HTTP ${resp.status}" }
+    } else {
+        tool.ToolError.Message { text: "$source returned HTTP ${resp.status}: ${detail}" }
+    }
+}
+
 fn response_text(resp: http.ClientResponse, source: str) -> str needs { http.Client } fails { tool.ToolError } {
     if resp.status < 200 || resp.status >= 300 {
-        fail tool.ToolError.Message { text: "$source returned HTTP ${resp.status}" }
+        fail tool.response_error(resp, source)
     }
     try {
         resp.text()?
