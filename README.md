@@ -90,7 +90,8 @@ projects, `tool` prompts you to choose. `owner/repo` uses the default source;
 prefix another source explicitly, e.g. `gitlab:group/project`.
 
 `tool update` also checks the registry's `tool` entry and replaces its own
-executable when a newer release exists.
+executable when a newer release exists. Automatic updates never downgrade an
+installed package; use an explicit `--version` to install an older release.
 
 Registry contributions are made by PR to
 [`Coobyk/registry`](https://github.com/Coobyk/registry).

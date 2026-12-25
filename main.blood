@@ -1,6 +1,6 @@
 namespace tool
 
-const VERSION: str = "0.1.3"
+const VERSION: str = "0.1.4"
 
 fn print_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("tool - install and update your release packages\n")?
@@ -297,6 +297,16 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
             std.sys.Stdio.write_out("${name}: already up to date (${release.tag})\n")?
         } else {
             std.sys.Stdio.write_out("${name}: already installed (${release.tag})\n")?
+        }
+        return 0
+    }
+    if existing is .Some(index) && version.is_none() &&
+        tool.version_gt(state.packages[index].current.clone(), release.tag.clone()) {
+        let current = state.packages[index].current.clone()
+        if updating {
+            std.sys.Stdio.write_out("${name}: latest release ${release.tag} is older than installed ${current}; skipping\n")?
+        } else {
+            std.sys.Stdio.write_out("${name}: latest release ${release.tag} is older than installed ${current}; use --version to downgrade\n")?
         }
         return 0
     }
