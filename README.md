@@ -73,6 +73,9 @@ tool install btree --version v0.2.1
 tool install btree --asset linux-x86_64
 
 tool list
+tool browse                             # list the public registry
+tool browse terminal                    # search names, repos, and descriptions
+tool tui                                # browse and manage packages interactively
 tool info btree
 tool versions btree
 tool rollback btree

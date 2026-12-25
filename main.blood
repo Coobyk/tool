@@ -7,6 +7,8 @@ fn print_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("\nUsage:\n")?
     std.sys.Stdio.write_out("  tool install <name | owner/repo> [--version TAG] [--asset TEXT] [--name NAME]\n")?
     std.sys.Stdio.write_out("  tool update [PACKAGE...]\n")?
+    std.sys.Stdio.write_out("  tool browse [QUERY...]\n")?
+    std.sys.Stdio.write_out("  tool tui\n")?
     std.sys.Stdio.write_out("  tool list\n")?
     std.sys.Stdio.write_out("  tool info PACKAGE\n")?
     std.sys.Stdio.write_out("  tool versions PACKAGE\n")?
@@ -467,6 +469,445 @@ fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     0
 }
 
+fn pad_right(value: str, width: u64) -> str {
+    let out = value.clone()
+    while out.len() < width {
+        out.push(" ")
+    }
+    out
+}
+
+fn entry_matches(entry: tool.RegistryEntry, query: str) -> bool {
+    if query.is_empty() {
+        return true
+    }
+    let needle = std.text.lower(query)
+    std.text.lower(entry.name).contains(needle) ||
+    std.text.lower(entry.source).contains(needle) ||
+    std.text.lower(entry.repo).contains(needle) ||
+    std.text.lower(entry.description).contains(needle)
+}
+
+fn registry_matches(registry: tool.Registry, query: str) -> Vec<tool.RegistryEntry> {
+    let matched: Vec<tool.RegistryEntry> = []
+    for entry in registry.packages {
+        if tool.entry_matches(entry, query) {
+            matched.push(entry.clone())
+        }
+    }
+    matched.sort_by { a, b => std.text.cmp(std.text.lower(a.name), std.text.lower(b.name)) }
+    matched
+}
+
+fn package_installed(state: tool.State, name: str) -> bool {
+    if name == "tool" {
+        return true
+    }
+    for pkg in state.packages {
+        if pkg.name == name {
+            return true
+        }
+    }
+    false
+}
+
+fn browse_command(args: Vec<str>, paths: tool.Paths) -> u8
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, http.Client }
+fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let query = std.text.join(args, " ").trim().clone()
+    let registry = tool.fetch_registry()?
+    let state = tool.load_state(paths)?
+    let entries = tool.registry_matches(registry, query)
+    if entries.is_empty() {
+        if query.is_empty() {
+            std.sys.Stdio.write_out("registry is empty\n")?
+        } else {
+            std.sys.Stdio.write_out("no registry packages match '$query'\n")?
+        }
+        return 0
+    }
+    std.sys.Stdio.write_out(
+        "${tool.pad_right("NAME", 22)} ${tool.pad_right("SOURCE", 10)} ${tool.pad_right("REPO", 30)} ${tool.pad_right("STATUS", 10)} DESCRIPTION\n"
+    )?
+    for entry in entries {
+        let status = if tool.package_installed(state, entry.name) { "installed" } else { "" }
+        std.sys.Stdio.write_out(
+            "${tool.pad_right(entry.name, 22)} ${tool.pad_right(entry.source, 10)} ${tool.pad_right(entry.repo, 30)} ${tool.pad_right(status, 10)} ${entry.description}\n"
+        )?
+    }
+    0
+}
+
+@derive(Copy)
+enum TuiKey {
+    Up,
+    Down,
+    Tab,
+    Enter,
+    UpdateAll,
+    Remove,
+    Rollback,
+    Quit,
+    Unknown,
+}
+
+enum TuiAction {
+    Quit,
+    UpdateSelf,
+    UpdateAll,
+    Install { source: str, repo: str, name: str },
+    Update { name: str },
+    Remove { name: str },
+    Rollback { name: str },
+}
+
+fn parse_tui_key(bytes: [u8]) -> tool.TuiKey {
+    if bytes.is_empty() {
+        return .Unknown
+    }
+    let key = bytes[0]
+    if key == 27 {
+        if bytes.len() >= 3 && bytes[1] == '[' {
+            if bytes[2] == 'A' {
+                return .Up
+            }
+            if bytes[2] == 'B' {
+                return .Down
+            }
+        }
+        return .Unknown
+    }
+    if key == 'k' {
+        return .Up
+    }
+    if key == 'j' {
+        return .Down
+    }
+    if key == '\t' {
+        return .Tab
+    }
+    if key == '\n' || key == '\r' {
+        return .Enter
+    }
+    if key == 'q' || key == 3 {
+        return .Quit
+    }
+    if key == 'u' {
+        return .UpdateAll
+    }
+    if key == 'd' {
+        return .Remove
+    }
+    if key == 'r' {
+        return .Rollback
+    }
+    .Unknown
+}
+
+fn truncate_text(value: str, max_len: u64) -> str {
+    if max_len == 0 {
+        return ""
+    }
+    if value.len() <= max_len {
+        return value.clone()
+    }
+    if max_len <= 3 {
+        let cut = value.floor_char_boundary(max_len)
+        return value[0..cut].clone()
+    }
+    let cut = value.floor_char_boundary(max_len - 3)
+    "${value[0..cut]}..."
+}
+
+fn tui_installed_selection(
+    entries: Vec<tool.RegistryEntry>,
+    state: tool.State,
+    installed_view: bool,
+    selected: u64,
+) -> Option<str> {
+    if installed_view {
+        if selected < state.packages.len() {
+            return .Some(state.packages[selected].name.clone())
+        }
+        return .None
+    }
+    if selected >= entries.len() {
+        return .None
+    }
+    let name = entries[selected].name.clone()
+    if name != "tool" && tool.package_installed(state, name) {
+        .Some(name)
+    } else {
+        .None
+    }
+}
+
+fn tui_render(
+    entries: Vec<tool.RegistryEntry>,
+    state: tool.State,
+    installed_view: bool,
+    selected: u64,
+    scroll: u64,
+    visible: u64,
+    cols: u64,
+    message: str,
+) -> str {
+    let out = "tool tui   "
+    if installed_view {
+        out.push("Registry   [Installed]")
+    } else {
+        out.push("[Registry]   Installed")
+    }
+    out.push("\n\n")
+    if installed_view {
+        let packages = state.packages.clone()
+        packages.sort_by { a, b => std.text.cmp(a.name, b.name) }
+        if packages.is_empty() {
+            out.push("  no packages installed\n")
+        } else {
+            let end = std.num.min(packages.len(), scroll + visible)
+            if scroll < packages.len() {
+                for i in scroll..end {
+                    let pkg = packages[i].clone()
+                    let marker = if i == selected { "> " } else { "  " }
+                    let line = "${marker}${pkg.name}  ${pkg.current}  ${pkg.source}:${pkg.repo}"
+                    out.push(tool.truncate_text(line, cols))
+                    out.push("\n")
+                }
+            }
+        }
+    } else if entries.is_empty() {
+        out.push("  no registry packages\n")
+    } else {
+        let end = std.num.min(entries.len(), scroll + visible)
+        if scroll < entries.len() {
+            for i in scroll..end {
+                let entry = entries[i].clone()
+                let marker = if i == selected { "> " } else { "  " }
+                let status = if tool.package_installed(state, entry.name) { " [installed]" } else { "" }
+                let line = "${marker}${entry.name}${status}  ${entry.source}:${entry.repo}"
+                if !entry.description.is_empty() && cols > line.len() + 3 {
+                    let remaining = cols - line.len() - 2
+                    line.push("  ")
+                    line.push(tool.truncate_text(entry.description, remaining))
+                }
+                out.push(tool.truncate_text(line, cols))
+                out.push("\n")
+            }
+        }
+    }
+    out.push("\n")
+    if message.is_empty() {
+        out.push("Up/Down move  Enter install/update  u update all  r rollback  d remove  Tab view  q quit")
+    } else {
+        out.push(message)
+    }
+    out
+}
+
+fn tty_raw_mode() -> std.sys.TtyMode needs { std.sys.Tty } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(0)
+    defer {
+        let _ = std.os.into_raw(fd)
+    }
+    std.sys.Tty.raw_mode(fd)?
+}
+
+fn tty_restore(mode: std.sys.TtyMode) -> () needs { std.sys.Tty } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(0)
+    defer {
+        let _ = std.os.into_raw(fd)
+    }
+    std.sys.Tty.restore(fd, mode)?
+}
+
+fn tty_winsize() -> std.sys.Winsize needs { std.sys.Tty } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(0)
+    defer {
+        let _ = std.os.into_raw(fd)
+    }
+    std.sys.Tty.winsize(fd)?
+}
+
+fn tui_choose(registry: tool.Registry, state: tool.State) -> tool.TuiAction
+needs { std.sys.Stdio, std.sys.Tty }
+fails { std.sys.IoError } {
+    let mode = tool.tty_raw_mode()?
+    std.sys.Stdio.write_out(b"\x1b[?1049h\x1b[?25l")?
+    defer std.sys.Stdio.write_out(b"\x1b[?25h\x1b[?1049l")?
+    defer tool.tty_restore(mode)?
+
+    let entries = tool.registry_matches(registry, "")
+    let selected: u64 = 0
+    let scroll: u64 = 0
+    let installed_view = false
+    let confirming = false
+    let confirm_name = ""
+    let message = ""
+    while true {
+        let size = try {
+            tool.tty_winsize()?
+        } catch {
+            std.sys.IoError { .. } => std.sys.Winsize { rows: 24, cols: 80, x_pixels: 0, y_pixels: 0 }
+        }
+        let rows = size.rows.to_u64()
+        let cols = size.cols.to_u64()
+        let visible = if rows > 3 { rows - 3 } else { 1 }
+        let count = if installed_view { state.packages.len() } else { entries.len() }
+        if count == 0 {
+            selected = 0
+            scroll = 0
+        } else {
+            if selected >= count {
+                selected = count - 1
+            }
+            if selected < scroll {
+                scroll = selected
+            }
+            if selected >= scroll + visible {
+                scroll = selected - visible + 1
+            }
+        }
+        std.sys.Stdio.write_out(b"\x1b[H\x1b[2J")?
+        let frame = tool.tui_render(
+            entries,
+            state,
+            installed_view,
+            selected,
+            scroll,
+            visible,
+            cols,
+            message,
+        )
+        std.sys.Stdio.write_out(frame)?
+
+        let input = std.bytes.Bytes.new()
+        let n = std.sys.Stdio.read_in_max(mut input, 8)?
+        if n == 0 {
+            return .Quit
+        }
+        let bytes = input.view_of()
+        if confirming {
+            if bytes[0] == 'y' || bytes[0] == 'Y' {
+                return .Remove { name: confirm_name.clone() }
+            }
+            confirming = false
+            message = "removal cancelled"
+            continue
+        }
+        let key = tool.parse_tui_key(bytes)
+        if key is .Quit {
+            return .Quit
+        }
+        if key is .Up {
+            if selected > 0 {
+                selected -= 1
+            }
+            message = ""
+        } else if key is .Down {
+            if selected + 1 < count {
+                selected += 1
+            }
+            message = ""
+        } else if key is .Tab {
+            installed_view = !installed_view
+            selected = 0
+            scroll = 0
+            message = ""
+        } else if key is .Enter {
+            if installed_view {
+                if selected < state.packages.len() {
+                    return .Update { name: state.packages[selected].name.clone() }
+                }
+            } else if selected < entries.len() {
+                let entry = entries[selected].clone()
+                if entry.name == "tool" {
+                    return .UpdateSelf
+                }
+                return .Install { source: entry.source.clone(), repo: entry.repo.clone(), name: entry.name.clone() }
+            }
+        } else if key is .UpdateAll {
+            return .UpdateAll
+        } else if key is .Remove {
+            let target = tool.tui_installed_selection(entries, state, installed_view, selected)
+            if target is .Some(name) {
+                confirming = true
+                confirm_name = name.clone()
+                message = "Remove ${name}? Press y to confirm, any other key cancels."
+            } else {
+                message = "select an installed package to remove"
+            }
+        } else if key is .Rollback {
+            let target = tool.tui_installed_selection(entries, state, installed_view, selected)
+            if target is .Some(name) {
+                return .Rollback { name: name.clone() }
+            }
+            message = "select an installed package to roll back"
+        }
+    }
+    .Quit
+}
+
+fn tui_execute_action(paths: tool.Paths, action: tool.TuiAction) -> u8
+needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, http.Client }
+fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    match action {
+        .Quit => 0,
+        .UpdateSelf => {
+            let _ = tool.self_update(paths)?
+            0
+        }
+        .UpdateAll => tool.update_command([], paths)?,
+        .Install { source, repo, name } => {
+            let state = tool.load_state(paths)?
+            let updating = tool.find_package(state, name).is_some()
+            let target = tool.Target { source: source.clone(), project: repo.clone() }
+            tool.do_install(paths, target, .None, .None, .Some(name.clone()), updating)?
+        }
+        .Update { name } => {
+            let state = tool.load_state(paths)?
+            let index = tool.find_package(state, name)
+            if index is .None {
+                std.sys.Stdio.write_out("'$name' is not installed\n")?
+                return 1
+            }
+            let at = if index is .Some(value) { value } else { 0 }
+            let pkg = state.packages[at].clone()
+            let target = tool.target_from_state(pkg)
+            tool.do_install(paths, target, .None, .None, .Some(pkg.name), true)?
+        }
+        .Remove { name } => tool.remove_command([name.clone()], paths)?,
+        .Rollback { name } => tool.rollback_command([name.clone()], paths)?,
+    }
+}
+
+fn tui_command(paths: tool.Paths) -> u8
+needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Tty, http.Client }
+fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+        fail tool.ToolError.Message { text: "`tool tui` requires an interactive terminal" }
+    }
+    let registry = tool.fetch_registry()?
+    while true {
+        let state = tool.load_state(paths)?
+        let action = tool.tui_choose(registry, state)?
+        if action is .Quit {
+            return 0
+        }
+        let _ = tool.tui_execute_action(paths, action)?
+        std.sys.Stdio.write_out("\nPress Enter to return to tool tui...")?
+        let ignored = std.bytes.Bytes.new()
+        while true {
+            let n = std.sys.Stdio.read_in_max(mut ignored, 1)?
+            if n == 0 || ignored.view_of()[ignored.len() - 1] == 10 {
+                break
+            }
+        }
+        std.sys.Stdio.write_out("\n")?
+    }
+    0
+}
+
 fn info_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let name = tool.package_arg(args, 0, "package name")?
@@ -566,7 +1007,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     0
 }
 
-pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, http.Client }
+pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Tty, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let paths = tool.paths()?
     let has_config = std.sys.Fs.exists(paths.config.clone())?
@@ -609,6 +1050,10 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         tool.update_command(rest, paths)?
     } else if command == "list" || command == "ls" {
         tool.list_command(paths)?
+    } else if command == "browse" {
+        tool.browse_command(rest, paths)?
+    } else if command == "tui" {
+        tool.tui_command(paths)?
     } else if command == "info" || command == "show" {
         tool.info_command(rest, paths)?
     } else if command == "versions" {
@@ -671,4 +1116,32 @@ test "replacing a package keeps other packages" {
     assert next.packages.len() == 2
     assert next.packages[0].current == "v2"
     assert next.packages[1].name == "b"
+}
+
+test "registry matching filters and sorts entries" {
+    let packages: Vec<tool.RegistryEntry> = []
+    packages.push(tool.RegistryEntry { id: "2".clone(), name: "spectra".clone(), source: "github".clone(), repo: "Coobyk/spectra".clone(), description: "terminal color helper".clone() })
+    packages.push(tool.RegistryEntry { id: "1".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "disk usage".clone() })
+    let registry = tool.Registry { schema: 1, packages: packages }
+    let all = tool.registry_matches(registry.clone(), "".clone())
+    assert all.len() == 2
+    assert all[0].name == "btree"
+    let found = tool.registry_matches(registry.clone(), "COLOR".clone())
+    assert found.len() == 1
+    assert found[0].name == "spectra"
+    assert tool.registry_matches(registry, "missing".clone()).len() == 0
+}
+
+test "tui key parsing handles arrows and controls" {
+    assert tool.parse_tui_key([27, 91, 65]) is .Up
+    assert tool.parse_tui_key([27, 91, 66]) is .Down
+    assert tool.parse_tui_key([106]) is .Down
+    assert tool.parse_tui_key([9]) is .Tab
+    assert tool.parse_tui_key([10]) is .Enter
+    assert tool.parse_tui_key([113]) is .Quit
+}
+
+test "truncate text respects width" {
+    assert tool.truncate_text("short", 10) == "short"
+    assert tool.truncate_text("a long package description", 12) == "a long pa..."
 }
