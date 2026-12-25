@@ -43,7 +43,7 @@ pub struct PackageState {
     @std.Json(default)
     pub description: str
     @std.Json(default)
-    pub commands: Vec<str>
+    pub aliases: Vec<str>
 }
 
 @derive(std.Json)
@@ -78,7 +78,7 @@ pub struct RegistryEntry {
     @std.Json(default)
     pub asset_macos: str
     @std.Json(default)
-    pub commands: Vec<str>
+    pub aliases: Vec<str>
 }
 
 @derive(std.Json)
@@ -498,7 +498,7 @@ test "version comparison" {
 
 test "registry lookup and bare names" {
     let packages: Vec<tool.RegistryEntry> = []
-    packages.push(tool.RegistryEntry { id: "01966f4c-6d7b-7d31-9d02-6c3f0e5b8a11".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "".clone(), version: "".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), commands: Vec.new<str>() })
+    packages.push(tool.RegistryEntry { id: "01966f4c-6d7b-7d31-9d02-6c3f0e5b8a11".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "".clone(), version: "".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), aliases: Vec.new<str>() })
     let registry = tool.Registry { schema: 1, packages: packages }
     let found = tool.registry_lookup(registry, "BTREE")
     assert found is .Some(entry) && entry.repo == "Coobyk/btree"
@@ -544,7 +544,7 @@ test "release json decodes extra github fields" {
 }
 
 test "state round trips" {
-    let st = tool.State { packages: [tool.PackageState { name: "btree", repo: "Coobyk/btree", source: "github".clone(), current: "v0.2.1", versions: ["v0.2.0", "v0.2.1"], binary: "btree", kind: "".clone(), description: "".clone(), commands: Vec.new<str>() }] }
+    let st = tool.State { packages: [tool.PackageState { name: "btree", repo: "Coobyk/btree", source: "github".clone(), current: "v0.2.1", versions: ["v0.2.0", "v0.2.1"], binary: "btree", kind: "".clone(), description: "".clone(), aliases: Vec.new<str>() }] }
     let text = std.json.encode(st)
     let back = std.json.decode<tool.State>(text)?
     assert back.packages.len() == 1

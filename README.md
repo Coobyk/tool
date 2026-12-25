@@ -98,7 +98,7 @@ the configured default source and username. Registry entries pin a reviewed
 release tag, which `tool install` and `tool update` use automatically; pass
 `--version` to explicitly install another release. Registry entries can also
 declare optional command aliases, so one package can provide multiple command
-names. If both the registry and your
+names. On install, `tool` lists those aliases and asks whether to add them. If both the registry and your
 default resolve to different projects, `tool` prompts you to choose. `owner/repo`
 uses the default source; prefix another source explicitly, e.g.
 `gitlab:group/project`.
