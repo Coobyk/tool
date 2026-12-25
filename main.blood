@@ -1,6 +1,6 @@
 namespace tool
 
-const VERSION: str = "0.1.5"
+const VERSION: str = "0.1.6"
 
 fn print_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("tool - install and update your release packages\n")?
