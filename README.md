@@ -10,6 +10,8 @@ package-manager layer comes later.
 ## What it does
 
 - Installs a project from its latest GitHub release, or a pinned tag.
+- Registry desktop apps are unpacked as complete bundles with Linux `.desktop`
+  entries and Windows Start Menu launchers.
 - `tool update` checks every installed project and updates it.
 - Keeps the last three installed versions and can roll back to any of them.
 - Stores files under `~/.local/share/tool/packages/<name>/<version>/` and links

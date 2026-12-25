@@ -270,3 +270,174 @@ pub fn install_asset(
     tool.set_active_link(paths, name.clone(), dest)?
     binary
 }
+
+fn safe_relative_path(path: str) -> Option<str> {
+    let normalized = path.replace("\\", "/")
+    if normalized.is_empty() || normalized.starts_with("/") {
+        return .None
+    }
+    let out = ""
+    for part in normalized.split("/") {
+        if part.is_empty() || part == "." {
+            continue
+        }
+        if part == ".." || part.contains(":") {
+            return .None
+        }
+        if !out.is_empty() {
+            out.push("/")
+        }
+        out.push(part.clone())
+    }
+    if out.is_empty() {
+        .None
+    } else {
+        .Some(out)
+    }
+}
+
+fn find_desktop_icon(dir: str, name: str, executable: str) -> Option<str> needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    let _ = try {
+        tool.walk_files(dir.clone(), mut files)?
+        true
+    } catch {
+        _ => false
+    }
+    let name_lower = std.text.lower(name)
+    let executable_lower = std.text.lower(executable)
+    let first: Option<str> = .None
+    for file in files {
+        let lower = std.text.lower(file.clone())
+        if lower.ends_with(".svg") || lower.ends_with(".png") {
+            if first is .None {
+                first = .Some(file.clone())
+            }
+            let leaf = std.text.lower(tool.file_name(file.clone()))
+            if leaf.contains(name_lower.clone()) || leaf.contains(executable_lower.clone()) {
+                return .Some(file.clone())
+            }
+        }
+    }
+    first
+}
+
+fn desktop_entry_text(name: str, executable: str, icon: str, description: str) -> str {
+    let out = "[Desktop Entry]\nType=Application\nName=${name}\n"
+    if !description.is_empty() {
+        out.push("Comment=${description}\n")
+    }
+    out.push("Exec=\"${executable}\" %U\n")
+    if icon.is_empty() {
+        out.push("Icon=application-x-executable\n")
+    } else {
+        out.push("Icon=${icon}\n")
+    }
+    out.push("Terminal=false\nCategories=Utility;\nStartupNotify=true\n")
+    out
+}
+
+fn windows_launcher_text(executable: str) -> str {
+    "@echo off\r\nstart \"\" \"${executable}\" %*\r\n"
+}
+
+/// Unpacks a desktop application bundle into its version directory. Returns the
+/// executable path relative to that directory.
+pub fn install_desktop_bundle(
+    paths: tool.Paths,
+    name: str,
+    version: str,
+    asset_name: str,
+    move asset_data: Vec<u8>,
+    executable_name: str,
+) -> str needs { std.sys.Fs } fails { tool.ToolError, std.sys.IoError } {
+    let files = tool.archive_files(asset_name, move asset_data)?
+    if files.is_empty() {
+        fail tool.ToolError.Message { text: "release archive contains no files" }
+    }
+    let chosen = tool.choose_file(files.clone(), executable_name)?
+    let chosen_rel = match tool.safe_relative_path(chosen.path.clone()) {
+        .Some(value) => value,
+        .None => fail tool.ToolError.Message { text: "release archive contains an unsafe path" },
+    }
+    let dest_dir = tool.version_dir(paths.clone(), name.clone(), version.clone())
+    std.sys.Fs.remove_tree(dest_dir.clone())?
+    std.sys.Fs.make_dir_all(dest_dir.clone())?
+
+    for file in files {
+        if tool.safe_relative_path(file.path.clone()) is .Some(relative) {
+            let dest = std.path.join(dest_dir.clone(), relative.clone())
+            let parent = std.path.parent(dest.clone()) ?? dest_dir.clone()
+            std.sys.Fs.make_dir_all(parent)?
+            if relative == chosen_rel || file.executable {
+                tool.write_executable(dest.clone(), file.data)?
+            } else {
+                std.sys.Fs.write(dest.clone(), file.data)?
+            }
+        }
+    }
+    chosen_rel
+}
+
+/// Writes a desktop entry plus command shim for an installed application.
+pub fn activate_desktop(
+    paths: tool.Paths,
+    name: str,
+    version: str,
+    executable: str,
+    description: str,
+) -> () needs { std.sys.Fs, std.sys.Env }
+fails { tool.ToolError, std.sys.IoError } {
+    let executable_path = tool.binary_path(paths.clone(), name.clone(), version.clone(), executable.clone())
+    if std.os.target() is .Windows {
+        std.sys.Fs.make_dir_all(paths.bin.clone())?
+        let launcher = tool.windows_launcher_text(executable_path.clone())
+        let bin_launcher = tool.desktop_command_path(paths.clone(), name.clone())
+        std.sys.Fs.write_atomic(bin_launcher, std.bytes.of_str(launcher.clone()))?
+
+        let programs = tool.start_menu_dir()?
+        std.sys.Fs.make_dir_all(programs.clone())?
+        let menu_launcher = std.path.join(programs, "${name}.cmd")
+        std.sys.Fs.write_atomic(menu_launcher, std.bytes.of_str(launcher.clone()))?
+
+        let legacy = std.path.join(paths.bin.clone(), "${name}.exe")
+        if std.sys.Fs.exists(legacy.clone())? {
+            std.sys.Fs.remove(legacy)?
+        }
+        return
+    }
+
+    tool.set_active_link(paths.clone(), name.clone(), executable_path.clone())?
+    if std.os.target() is .Linux {
+        let version_dir = tool.version_dir(paths.clone(), name.clone(), version.clone())
+        let icon = tool.find_desktop_icon(version_dir, name.clone(), executable.clone()) ?? ""
+        let desktop_dir = tool.applications_dir()?
+        std.sys.Fs.make_dir_all(desktop_dir.clone())?
+        let desktop_path = std.path.join(desktop_dir, "${name}.desktop")
+        let content = tool.desktop_entry_text(name.clone(), executable_path, icon, description)
+        std.sys.Fs.write_atomic(desktop_path, std.bytes.of_str(content))?
+    }
+}
+
+pub fn cleanup_desktop(paths: tool.Paths, name: str) -> () needs { std.sys.Fs, std.sys.Env }
+fails { tool.ToolError, std.sys.IoError } {
+    let command_path = tool.desktop_command_path(paths.clone(), name.clone())
+    if std.sys.Fs.exists(command_path.clone())? {
+        std.sys.Fs.remove(command_path)?
+    }
+    if std.os.target() is .Windows {
+        let legacy = std.path.join(paths.bin.clone(), "${name}.exe")
+        if std.sys.Fs.exists(legacy.clone())? {
+            std.sys.Fs.remove(legacy)?
+        }
+        let menu_launcher = std.path.join(tool.start_menu_dir()?, "${name}.cmd")
+        if std.sys.Fs.exists(menu_launcher.clone())? {
+            std.sys.Fs.remove(menu_launcher)?
+        }
+    } else if std.os.target() is .Linux {
+        let desktop_path = std.path.join(tool.applications_dir()?, "${name}.desktop")
+        if std.sys.Fs.exists(desktop_path.clone())? {
+            std.sys.Fs.remove(desktop_path)?
+        }
+    }
+}

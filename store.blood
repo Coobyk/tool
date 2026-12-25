@@ -67,6 +67,38 @@ pub fn link_path(paths: tool.Paths, name: str) -> str {
     std.path.join(paths.bin.clone(), name.clone())
 }
 
+pub fn desktop_command_path(paths: tool.Paths, name: str) -> str {
+    if std.os.target() is .Windows {
+        std.path.join(paths.bin.clone(), "${name}.cmd")
+    } else {
+        tool.link_path(paths, name)
+    }
+}
+
+fn home_dir() -> str needs { std.sys.Env } fails { tool.ToolError } {
+    let home = std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""
+    if home.is_empty() {
+        fail tool.ToolError.Message { text: "HOME is not set" }
+    }
+    home
+}
+
+pub fn applications_dir() -> str needs { std.sys.Env } fails { tool.ToolError } {
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(xdg) {
+        std.path.join(xdg, "applications")
+    } else {
+        std.path.join(tool.home_dir()?, ".local/share/applications")
+    }
+}
+
+pub fn start_menu_dir() -> str needs { std.sys.Env } fails { tool.ToolError } {
+    if std.sys.Env.var("APPDATA") is .Some(appdata) {
+        std.path.join(appdata, "Microsoft/Windows/Start Menu/Programs")
+    } else {
+        std.path.join(tool.home_dir()?, "AppData/Roaming/Microsoft/Windows/Start Menu/Programs")
+    }
+}
+
 pub fn load_state(paths: tool.Paths) -> tool.State needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path = tool.state_path(paths)
     if !(std.sys.Fs.exists(path.clone())?) {
