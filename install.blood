@@ -341,6 +341,22 @@ fn windows_launcher_text(executable: str) -> str {
     "@echo off\r\nstart \"\" \"${executable}\" %*\r\n"
 }
 
+fn ps_quote(value: str) -> str {
+    "'${value.replace("'", "''")}'"
+}
+
+fn create_windows_shortcut(shortcut: str, executable: str) -> () needs { std.sys.Process, std.sys.Env }
+fails { tool.ToolError, std.sys.IoError } {
+    let working = std.path.parent(executable.clone()) ?? "."
+    let script = "$$ws = New-Object -ComObject WScript.Shell; $$s = $$ws.CreateShortcut(${tool.ps_quote(shortcut.clone())}); $$s.TargetPath = ${tool.ps_quote(executable.clone())}; $$s.WorkingDirectory = ${tool.ps_quote(working.clone())}; $$s.Save()"
+    let argv: Vec<str> = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script]
+    try {
+        let _ = std.sys.Process.run(std.sys.argv_command(argv))?
+    } catch {
+        _ => fail tool.ToolError.Message { text: "could not create the Windows Start Menu shortcut" }
+    }
+}
+
 /// Unpacks a desktop application bundle into its version directory. Returns the
 /// executable path relative to that directory.
 pub fn install_desktop_bundle(
@@ -386,7 +402,7 @@ pub fn activate_desktop(
     version: str,
     executable: str,
     description: str,
-) -> () needs { std.sys.Fs, std.sys.Env }
+) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Process }
 fails { tool.ToolError, std.sys.IoError } {
     let executable_path = tool.binary_path(paths.clone(), name.clone(), version.clone(), executable.clone())
     if std.os.target() is .Windows {
@@ -397,8 +413,12 @@ fails { tool.ToolError, std.sys.IoError } {
 
         let programs = tool.start_menu_dir()?
         std.sys.Fs.make_dir_all(programs.clone())?
-        let menu_launcher = std.path.join(programs, "${name}.cmd")
-        std.sys.Fs.write_atomic(menu_launcher, std.bytes.of_str(launcher.clone()))?
+        let menu_shortcut = std.path.join(programs.clone(), "${name}.lnk")
+        tool.create_windows_shortcut(menu_shortcut, executable_path.clone())?
+        let legacy_launcher = std.path.join(programs, "${name}.cmd")
+        if std.sys.Fs.exists(legacy_launcher.clone())? {
+            std.sys.Fs.remove(legacy_launcher)?
+        }
 
         let legacy = std.path.join(paths.bin.clone(), "${name}.exe")
         if std.sys.Fs.exists(legacy.clone())? {
@@ -430,9 +450,14 @@ fails { tool.ToolError, std.sys.IoError } {
         if std.sys.Fs.exists(legacy.clone())? {
             std.sys.Fs.remove(legacy)?
         }
-        let menu_launcher = std.path.join(tool.start_menu_dir()?, "${name}.cmd")
-        if std.sys.Fs.exists(menu_launcher.clone())? {
-            std.sys.Fs.remove(menu_launcher)?
+        let programs = tool.start_menu_dir()?
+        let shortcut = std.path.join(programs.clone(), "${name}.lnk")
+        if std.sys.Fs.exists(shortcut.clone())? {
+            std.sys.Fs.remove(shortcut)?
+        }
+        let legacy_launcher = std.path.join(programs, "${name}.cmd")
+        if std.sys.Fs.exists(legacy_launcher.clone())? {
+            std.sys.Fs.remove(legacy_launcher)?
         }
     } else if std.os.target() is .Linux {
         let desktop_path = std.path.join(tool.applications_dir()?, "${name}.desktop")

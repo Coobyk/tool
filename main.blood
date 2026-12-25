@@ -345,7 +345,7 @@ fn do_install(
     asset_hint: Option<str>,
     name_override: Option<str>,
     updating: bool,
-) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, http.Client }
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let state = tool.load_state(paths)?
     let name = if name_override is .Some(value) { value.clone() } else { tool.project_name(target.project.clone()) }
@@ -358,6 +358,16 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
 
     let release = tool.fetch_release(target.clone(), version)?
     if existing is .Some(index) && state.packages[index].current == release.tag {
+        if desktop {
+            let pkg = state.packages[index].clone()
+            tool.activate_desktop(
+                paths.clone(),
+                pkg.name.clone(),
+                pkg.current.clone(),
+                pkg.binary.clone(),
+                description.clone(),
+            )?
+        }
         if updating {
             std.sys.Stdio.write_out("${name}: already up to date (${release.tag})\n")?
         } else {
@@ -441,7 +451,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     0
 }
 
-fn install_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, http.Client }
+fn install_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let spec: Option<str> = .None
     let version: Option<str> = .None
@@ -1042,7 +1052,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     0
 }
 
-fn rollback_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env }
+fn rollback_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let name = tool.package_arg(args, 0, "package name")?
     let wanted: Option<str> = if args.len() > 1 { Option.Some(args[1].clone()) } else { Option.None }
