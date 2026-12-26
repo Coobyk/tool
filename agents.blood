@@ -420,7 +420,6 @@ pub fn agents_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("  tool agents status\n")?
     std.sys.Stdio.write_out("  tool agents versions\n")?
     std.sys.Stdio.write_out("  tool agents rollback <VERSION>\n")?
-    std.sys.Stdio.write_out("  tool sync                 same as `tool agents sync`\n")?
 }
 
 fn prompt_with_default(prompt: str, default: str) -> str needs { std.sys.Stdio }
@@ -758,12 +757,6 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         return 0
     }
     fail tool.ToolError.Message { text: "unknown agents command '${sub}'" }
-}
-
-pub fn agents_sync_command(paths: tool.Paths) -> u8
-needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
-fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
-    tool.agents_sync(paths)?
 }
 
 test "version numbers" {

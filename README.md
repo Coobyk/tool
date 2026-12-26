@@ -123,7 +123,6 @@ tool agents sync         # pull remote changes and push local ones
 tool agents status       # show the configured repo and targets
 tool agents versions     # list tagged versions
 tool agents rollback v2  # restore the local targets to an earlier version
-tool sync                # shorthand for `tool agents sync`
 ```
 
 `tool agents setup` asks for the repository owner and name (default: your

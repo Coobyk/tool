@@ -27,7 +27,6 @@ fn print_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("  tool remove PACKAGE\n")?
     std.sys.Stdio.write_out("  tool setup\n")?
     std.sys.Stdio.write_out("  tool agents setup | sync | status | versions | rollback [VERSION]\n")?
-    std.sys.Stdio.write_out("  tool sync\n")?
     std.sys.Stdio.write_out("  tool config\n")?
     std.sys.Stdio.write_out("  tool version\n")?
     std.sys.Stdio.write_out("\nPackages are installed under $$TOOL_HOME (default ~/.local/share/tool) and linked\n")?
@@ -1315,8 +1314,6 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         tool.remove_command(rest, paths)?
     } else if command == "agents" {
         return tool.agents_command(rest, paths)?
-    } else if command == "sync" {
-        return tool.agents_sync_command(paths)?
     } else {
         fail tool.ToolError.Message { text: "unknown command '$command'; run `tool --help`" }
     }
