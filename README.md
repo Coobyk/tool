@@ -110,6 +110,26 @@ installed package; use an explicit `--version` to install an older release.
 Registry contributions are made by PR to
 [`Coobyk/registry`](https://github.com/Coobyk/registry).
 
+## Agents and skills
+
+`tool agents` keeps a shared repository of `AGENTS.md` and skill directories in
+sync across machines. The repository (default name `agents`) contains
+`AGENTS.md`, a `skills/` directory, and a `tool-agents.json` file that says
+which local paths each file should be written to.
+
+```sh
+tool agents setup        # pick or create a repo, then seed it from this machine
+tool agents sync         # pull remote changes and push local ones
+tool agents status       # show the configured repo and targets
+tool agents versions     # list tagged versions
+tool agents rollback v2  # restore the local targets to an earlier version
+tool sync                # shorthand for `tool agents sync`
+```
+
+The repository is cloned under `$TOOL_HOME/agents/repo`, with the repository
+metadata in `$TOOL_HOME/agents/state.json`. Each sync tags new local changes
+(`v1`, `v2`, ...) so older states can be restored with `tool agents rollback`.
+
 ### GitHub API cache
 
 The Worker in [`src/worker.js`](src/worker.js) exposes a cached, read-only

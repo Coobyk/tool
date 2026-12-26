@@ -1,0 +1,812 @@
+namespace tool
+
+const AGENTS_CONFIG_FILE: str = "tool-agents.json"
+
+@derive(std.Json)
+pub struct AgentsConfig {
+    pub schema: u64
+    @std.Json(default)
+    pub agents_md: Vec<str>
+    @std.Json(default)
+    pub skill_targets: Vec<str>
+}
+
+@derive(std.Json)
+pub struct AgentsState {
+    pub repo: str
+    @std.Json(default)
+    pub source: str
+    @std.Json(default)
+    pub url: str
+    @std.Json(default)
+    pub branch: str
+    @std.Json(default)
+    pub last_version: str
+    @std.Json(default)
+    pub hashes: Vec<str>
+}
+
+fn agents_root(paths: tool.Paths) -> str {
+    std.path.join(paths.data.clone(), "agents".clone())
+}
+
+fn agents_repo_dir(paths: tool.Paths) -> str {
+    std.path.join(tool.agents_root(paths), "repo".clone())
+}
+
+fn agents_state_path(paths: tool.Paths) -> str {
+    std.path.join(tool.agents_root(paths), "state.json".clone())
+}
+
+fn read_optional(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        Option.Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        _ => Option.None
+    }
+}
+
+fn expand_home_opt(path: str) -> Option<str> needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""
+    if path == "~" {
+        if home.is_empty() {
+            return Option.None
+        }
+        return Option.Some(home.clone())
+    }
+    if path.starts_with("~/") {
+        if home.is_empty() {
+            return Option.None
+        }
+        return Option.Some(std.path.join(home.clone(), path[2..path.len()].clone()))
+    }
+    Option.Some(path.clone())
+}
+
+fn copy_file(src: str, dst: str) needs { std.sys.Fs } {
+    let bytes = try {
+        std.sys.Fs.read(src)?
+    } catch {
+        _ => return
+    }
+    let parent = std.path.parent(dst.clone()) ?? ".".clone()
+    std.sys.Fs.make_dir_all(parent) catch { _ => return }
+    std.sys.Fs.write(dst, bytes) catch { _ => () }
+}
+
+fn copy_dir(src: str, dst: str) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(dst.clone()) catch { _ => return }
+    let entries = std.sys.Fs.list(src.clone()) catch { _ => return }
+    for entry in entries {
+        let src_path = std.path.join(src.clone(), entry.name.clone())
+        let dst_path = std.path.join(dst.clone(), entry.name.clone())
+        if entry.kind is .Dir {
+            tool.copy_dir(src_path, dst_path)
+        } else if entry.kind is .File {
+            tool.copy_file(src_path, dst_path)
+        }
+    }
+}
+
+fn list_files(root: str, relative: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let dir = if relative.is_empty() {
+        root.clone()
+    } else {
+        std.path.join(root.clone(), relative.clone())
+    }
+    let entries = std.sys.Fs.list(dir) catch { _ => return out }
+    for entry in entries {
+        if entry.name == ".git" {
+            continue
+        }
+        let rel = if relative.is_empty() {
+            entry.name.clone()
+        } else {
+            "${relative}/${entry.name}"
+        }
+        if entry.kind is .Dir {
+            for item in tool.list_files(root.clone(), rel.clone()) {
+                out.push(item.clone())
+            }
+        } else if entry.kind is .File {
+            out.push(rel.clone())
+        }
+    }
+    out
+}
+
+fn file_hash(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        let bytes = std.sys.Fs.read(path)?
+        Option.Some("${std.hash.fnv1a(bytes.view_of())}")
+    } catch {
+        _ => Option.None
+    }
+}
+
+fn repo_hashes(repo_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let files = tool.list_files(repo_dir.clone(), "".clone())
+    let out: Vec<str> = []
+    for rel in files {
+        let path = std.path.join(repo_dir.clone(), rel.clone())
+        let hash = match tool.file_hash(path) {
+            Option.Some(value) => value,
+            Option.None => "?".clone(),
+        }
+        out.push("${rel}=${hash}")
+    }
+    out.sort()
+    out
+}
+
+fn git_command(repo_dir: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } {
+    let cmd = std.sys.command("git".clone())
+    for arg in args {
+        std.sys.arg(mut cmd, arg.clone())
+    }
+    if repo_dir.len() > 0 {
+        std.sys.in_dir(mut cmd, repo_dir.clone())
+    }
+    try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.Nonzero { output } => output,
+        _ => std.sys.Output { status: std.sys.Exit.Unknown, stdout: "".clone(), stderr: "".clone() },
+    }
+}
+
+fn git_ok(output: std.sys.Output) -> bool {
+    match output.status {
+        .Code { code } => code == 0,
+        _ => false,
+    }
+}
+
+fn git_run(repo_dir: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    tool.git_ok(tool.git_command(repo_dir, args))
+}
+
+fn git_stdout(repo_dir: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let output = tool.git_command(repo_dir, args)
+    if tool.git_ok(output) {
+        output.stdout.trim().clone()
+    } else {
+        "".clone()
+    }
+}
+
+fn parse_version_number(tag: str) -> u64 {
+    let text = tag.trim().clone()
+    let digits = if text.starts_with("v") || text.starts_with("V") {
+        text[1..text.len()].clone()
+    } else {
+        text.clone()
+    }
+    try {
+        std.num.parse_u64(digits)?
+    } catch {
+        _ => 0
+    }
+}
+
+fn latest_version_tag(repo_dir: str) -> str needs { std.sys.Process } {
+    let raw = tool.git_stdout(repo_dir.clone(), ["tag".clone(), "--list".clone()])
+    let best = 0
+    let best_tag = ""
+    for line in raw.lines() {
+        let tag = line.trim().clone()
+        let number = tool.parse_version_number(tag.clone())
+        if number > best {
+            best = number
+            best_tag = tag.clone()
+        }
+    }
+    best_tag
+}
+
+fn next_version_tag(repo_dir: str) -> str needs { std.sys.Process } {
+    let current = tool.latest_version_tag(repo_dir.clone())
+    let number = tool.parse_version_number(current) + 1
+    "v${number}"
+}
+
+fn load_agents_state(paths: tool.Paths) -> Option<tool.AgentsState> needs { std.sys.Fs } {
+    let text = match tool.read_optional(tool.agents_state_path(paths)) {
+        Option.Some(value) => value,
+        Option.None => return Option.None,
+    }
+    try {
+        Option.Some(std.json.decode<tool.AgentsState>(text)?)
+    } catch {
+        _ => Option.None
+    }
+}
+
+fn save_agents_state(paths: tool.Paths, state: tool.AgentsState) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = tool.agents_root(paths.clone())
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic(tool.agents_state_path(paths), std.bytes.of_str(std.json.encode(state)))?
+}
+
+fn load_agents_config(repo_dir: str) -> Option<tool.AgentsConfig> needs { std.sys.Fs } {
+    let path = std.path.join(repo_dir.clone(), tool.AGENTS_CONFIG_FILE.clone())
+    let text = match tool.read_optional(path) {
+        Option.Some(value) => value,
+        Option.None => return Option.None,
+    }
+    try {
+        Option.Some(std.json.decode<tool.AgentsConfig>(text)?)
+    } catch {
+        _ => Option.None
+    }
+}
+
+fn install_from_repo(repo_dir: str, config: tool.AgentsConfig) needs { std.sys.Fs, std.sys.Env } {
+    let agents_md = std.path.join(repo_dir.clone(), "AGENTS.md".clone())
+    if std.sys.Fs.exists(agents_md.clone()) catch { _ => false } {
+        for target in config.agents_md {
+            if tool.expand_home_opt(target.clone()) is .Some(dest) {
+                tool.copy_file(agents_md.clone(), dest)
+            }
+        }
+    }
+    let skills_src = std.path.join(repo_dir.clone(), "skills".clone())
+    if std.sys.Fs.exists(skills_src.clone()) catch { _ => false } {
+        for target in config.skill_targets {
+            if tool.expand_home_opt(target.clone()) is .Some(dest) {
+                tool.copy_dir(skills_src.clone(), dest)
+            }
+        }
+    }
+}
+
+fn collect_local_changes(repo_dir: str, config: tool.AgentsConfig) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let changed = false
+    let repo_agents = std.path.join(repo_dir.clone(), "AGENTS.md".clone())
+    let repo_agents_text = tool.read_optional(repo_agents.clone())
+    for target in config.agents_md {
+        if tool.expand_home_opt(target.clone()) is .Some(path) {
+            if tool.read_optional(path.clone()) is .Some(value) {
+                let same = match repo_agents_text {
+                    Option.Some(existing) => existing == value,
+                    Option.None => false,
+                }
+                if !same {
+                    std.sys.write_text(repo_agents.clone(), value.clone()) catch { _ => () }
+                    changed = true
+                }
+            }
+        }
+    }
+
+    for target in config.skill_targets {
+        if tool.expand_home_opt(target.clone()) is .Some(dir) {
+            for rel in tool.list_files(dir.clone(), "".clone()) {
+                let src_path = std.path.join(dir.clone(), rel.clone())
+                let repo_path = std.path.join(repo_dir.clone(), "skills/${rel}")
+                if tool.read_optional(src_path.clone()) is .Some(value) {
+                    let same = match tool.read_optional(repo_path.clone()) {
+                        Option.Some(existing) => existing == value,
+                        Option.None => false,
+                    }
+                    if !same {
+                        let parent = std.path.parent(repo_path.clone()) ?? ".".clone()
+                        std.sys.Fs.make_dir_all(parent) catch { _ => continue }
+                        std.sys.write_text(repo_path.clone(), value.clone()) catch { _ => continue }
+                        changed = true
+                    }
+                }
+            }
+        }
+    }
+    changed
+}
+
+fn github_token() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("GITHUB_TOKEN") is .Some(token) {
+        if token.len() > 0 {
+            return Option.Some(token)
+        }
+    }
+    std.sys.Env.var("GH_TOKEN")
+}
+
+fn github_request(method: str, url: str, body: str) -> Option<(u16, str)> needs { http.Client, std.sys.Env } {
+    let req = if method == "POST" {
+        http.ClientRequest.post(url.clone())
+    } else {
+        http.ClientRequest.get(url.clone())
+    }
+    let req = try {
+        req.with_header("Accept", "application/vnd.github+json")?
+    } catch {
+        _ => return Option.None
+    }
+    let req = try {
+        req.with_header("User-Agent", "tool")?
+    } catch {
+        _ => return Option.None
+    }
+    let req = if tool.github_token() is .Some(token) {
+        try {
+            req.with_bearer(token.clone())?
+        } catch {
+            _ => return Option.None
+        }
+    } else {
+        req
+    }
+    let req = if body.len() > 0 { req.with_json_body(body.clone()) } else { req }
+    let resp = try {
+        http.execute_with_redirects(req, http.RedirectConfig {})?
+    } catch {
+        _ => return Option.None
+    }
+    let text = try {
+        resp.text()?
+    } catch {
+        _ => "".clone()
+    }
+    Option.Some((resp.status, text))
+}
+
+fn github_repo_exists(owner: str, name: str) -> bool needs { http.Client, std.sys.Env } {
+    match tool.github_request("GET".clone(), "https://api.github.com/repos/${owner}/${name}", "".clone()) {
+        Option.Some(pair) => pair.0 == 200,
+        Option.None => false,
+    }
+}
+
+fn github_create_repo(owner: str, name: str, username: str) -> bool needs { http.Client, std.sys.Env } {
+    let url = if owner == username {
+        "https://api.github.com/user/repos".clone()
+    } else {
+        "https://api.github.com/orgs/${owner}/repos"
+    }
+    let body = std.json.encode<tool.NewRepoBody>(tool.NewRepoBody { name: name.clone(), private: false })
+    match tool.github_request("POST".clone(), url, body) {
+        Option.Some(pair) => pair.0 == 201,
+        Option.None => false,
+    }
+}
+
+@derive(std.Json)
+struct NewRepoBody {
+    name: str,
+    private: bool,
+}
+
+fn clone_url_for(source: str, owner: str, name: str) -> str {
+    if source == "gitlab" {
+        "https://gitlab.com/${owner}/${name}.git".clone()
+    } else if source == "tangled" {
+        "https://tangled.org/${owner}/${name}"
+    } else if source == "gitcafe" {
+        "https://git.cafe/${owner}/${name}.git".clone()
+    } else {
+        "https://github.com/${owner}/${name}.git".clone()
+    }
+}
+
+fn repo_web_url(source: str, owner: str, name: str) -> str {
+    if source == "gitlab" {
+        "https://gitlab.com/${owner}/${name}".clone()
+    } else if source == "tangled" {
+        "https://tangled.org/${owner}/${name}"
+    } else if source == "gitcafe" {
+        "https://git.cafe/${owner}/${name}"
+    } else {
+        "https://github.com/${owner}/${name}".clone()
+    }
+}
+
+fn agent_candidates() -> Vec<str> {
+    let out: Vec<str> = []
+    out.push("~/AGENTS.md".clone())
+    out.push("~/.agentastic/AGENTS.md".clone())
+    out.push("~/.codex/AGENTS.md".clone())
+    out.push("~/.claude/AGENTS.md".clone())
+    out
+}
+
+fn skill_candidates() -> Vec<str> {
+    let out: Vec<str> = []
+    out.push("~/.agentastic/skills".clone())
+    out.push("~/.codex/skills".clone())
+    out.push("~/.claude/skills".clone())
+    out.push("~/.agents/skills".clone())
+    out
+}
+
+fn existing_targets(candidates: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<str> = []
+    for candidate in candidates {
+        if tool.expand_home_opt(candidate.clone()) is .Some(path) {
+            if std.sys.Fs.exists(path) catch { _ => false } {
+                out.push(candidate.clone())
+            }
+        }
+    }
+    out
+}
+
+fn repo_has_user_content(repo_dir: str) -> bool needs { std.sys.Fs } {
+    let files = tool.list_files(repo_dir, "".clone())
+    files.len() > 0
+}
+
+pub fn agents_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("tool agents - manage AGENTS.md and skills in a git repository\n")?
+    std.sys.Stdio.write_out("\nUsage:\n")?
+    std.sys.Stdio.write_out("  tool agents setup [--source SRC] [--owner OWNER] [--name NAME]\n")?
+    std.sys.Stdio.write_out("  tool agents sync\n")?
+    std.sys.Stdio.write_out("  tool agents status\n")?
+    std.sys.Stdio.write_out("  tool agents versions\n")?
+    std.sys.Stdio.write_out("  tool agents rollback <VERSION>\n")?
+    std.sys.Stdio.write_out("  tool sync                 same as `tool agents sync`\n")?
+}
+
+fn prompt_with_default(prompt: str, default: str) -> str needs { std.sys.Stdio }
+fails { std.sys.IoError, tool.ToolError } {
+    let input = tool.input_line(prompt)?
+    if input.is_empty() {
+        default.clone()
+    } else {
+        input.clone()
+    }
+}
+
+fn flag_value(args: Vec<str>, name: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == name && i + 1 < args.len() {
+            return Option.Some(args[i + 1].clone())
+        }
+    }
+    Option.None
+}
+
+fn write_agents_config(repo_dir: str, config: tool.AgentsConfig) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(repo_dir.clone(), tool.AGENTS_CONFIG_FILE.clone())
+    let raw = std.json.encode<tool.AgentsConfig>(config)
+    let pretty = try { std.json.format_pretty(raw.clone())? } catch { _ => raw.clone() }
+    std.sys.write_text(path.clone(), "${pretty}\n")?
+}
+
+fn agents_setup(args: Vec<str>, paths: tool.Paths) -> u8
+needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, http.Client }
+fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let config = tool.load_config(paths.clone())? ?? tool.default_config()
+    let source_default = if config.default_source.is_empty() {
+        "github".clone()
+    } else {
+        config.default_source.clone()
+    }
+    let source_arg = tool.flag_value(args.clone(), "--source".clone())
+    let owner_arg = tool.flag_value(args.clone(), "--owner".clone())
+    let name_arg = tool.flag_value(args.clone(), "--name".clone())
+    let url_arg = tool.flag_value(args.clone(), "--url".clone())
+
+    std.sys.Stdio.write_out("tool agents setup\n")?
+    let source_input = match source_arg {
+        Option.Some(value) => value,
+        Option.None => tool.prompt_with_default("Source [${source_default}]: ", source_default.clone())?,
+    }
+    let source = if source_input.is_empty() {
+        source_default.clone()
+    } else {
+        tool.normalize_source(source_input)?
+    }
+    let owner_input = match owner_arg {
+        Option.Some(value) => value,
+        Option.None => tool.prompt_with_default("Repository owner [${config.username}]: ", config.username.clone())?,
+    }
+    let owner = if owner_input.is_empty() { config.username.clone() } else { owner_input.clone() }
+    let name_input = match name_arg {
+        Option.Some(value) => value,
+        Option.None => tool.prompt_with_default("Repository name [agents]: ", "agents".clone())?,
+    }
+    let name = if name_input.is_empty() { "agents".clone() } else { name_input.clone() }
+
+    let explicit_url = url_arg is .Some
+    if !explicit_url && source == "github" && !tool.github_repo_exists(owner.clone(), name.clone()) {
+        let answer = tool.prompt_with_default("Create github.com/${owner}/${name}? [Y/n]: ", "y".clone())?
+        let lower = std.text.lower(answer.clone())
+        if lower == "n" || lower == "no" {
+            fail tool.ToolError.Message { text: "repository ${owner}/${name} does not exist" }
+        }
+        if !tool.github_create_repo(owner.clone(), name.clone(), config.username.clone()) {
+            fail tool.ToolError.Message { text: "could not create github.com/${owner}/${name}; is GITHUB_TOKEN set?" }
+        }
+        std.sys.Stdio.write_out("Created github.com/${owner}/${name}\n")?
+    }
+
+    let url = match url_arg {
+        Option.Some(value) => value,
+        Option.None => tool.clone_url_for(source.clone(), owner.clone(), name.clone()),
+    }
+    let repo_dir = tool.agents_repo_dir(paths.clone())
+    let root = tool.agents_root(paths.clone())
+    std.sys.Fs.make_dir_all(root.clone())?
+    if std.sys.Fs.exists(repo_dir.clone())? {
+        let _ = tool.git_run(repo_dir.clone(), ["pull".clone(), "--ff-only".clone(), "origin".clone()])
+    } else {
+        if !tool.git_run("".clone(), ["clone".clone(), url.clone(), repo_dir.clone()]) {
+            fail tool.ToolError.Message { text: "could not clone ${url}" }
+        }
+    }
+
+    let identity_name = if config.username.is_empty() { owner.clone() } else { config.username.clone() }
+    let _ = tool.git_run(repo_dir.clone(), ["config".clone(), "user.name".clone(), identity_name.clone()])
+    let _ = tool.git_run(repo_dir.clone(), ["config".clone(), "user.email".clone(), "${identity_name}@users.noreply.github.com"])
+
+    let branch = tool.git_stdout(repo_dir.clone(), ["rev-parse".clone(), "--abbrev-ref".clone(), "HEAD".clone()])
+    let branch_name = if branch.is_empty() || branch == "HEAD" { "main".clone() } else { branch.clone() }
+
+    if tool.repo_has_user_content(repo_dir.clone()) {
+        std.sys.Stdio.write_out("Repository already has content; syncing from it.\n")?
+        let state = tool.AgentsState {
+            repo: "${owner}/${name}".clone(),
+            source: source.clone(),
+            url: url.clone(),
+            branch: branch_name.clone(),
+            last_version: tool.latest_version_tag(repo_dir.clone()),
+            hashes: Vec.new<str>(),
+        }
+        tool.save_agents_state(paths.clone(), state)?
+        return tool.agents_sync(paths.clone())?
+    }
+
+    let agents_targets = tool.existing_targets(tool.agent_candidates())
+    let skill_targets = tool.existing_targets(tool.skill_candidates())
+
+    let agents_source: Option<str> = if agents_targets.len() > 0 {
+        tool.expand_home_opt(agents_targets[0].clone())
+    } else {
+        Option.None
+    }
+    let has_agents = false
+    if agents_source is .Some(path) {
+        if std.sys.Fs.exists(path.clone()) catch { _ => false } {
+            tool.copy_file(path, std.path.join(repo_dir.clone(), "AGENTS.md".clone()))
+            has_agents = true
+        }
+    }
+    if !has_agents {
+        std.sys.write_text(std.path.join(repo_dir.clone(), "AGENTS.md".clone()), "# AGENTS.md\n")?
+    }
+
+    if skill_targets.len() > 0 {
+        if tool.expand_home_opt(skill_targets[0].clone()) is .Some(path) {
+            if std.sys.Fs.exists(path.clone()) catch { _ => false } {
+                tool.copy_dir(path, std.path.join(repo_dir.clone(), "skills".clone()))
+            }
+        }
+    }
+
+    tool.write_agents_config(repo_dir.clone(), tool.AgentsConfig {
+        schema: 1,
+        agents_md: agents_targets.clone(),
+        skill_targets: skill_targets.clone(),
+    })?
+
+    let _ = tool.git_run(repo_dir.clone(), ["add".clone(), "-A".clone()])
+    if !tool.git_run(repo_dir.clone(), ["commit".clone(), "-m".clone(), "Initial agents setup".clone()]) {
+        fail tool.ToolError.Message { text: "could not commit the initial agents setup" }
+    }
+    let _ = tool.git_run(repo_dir.clone(), ["tag".clone(), "v1".clone()])
+    if !tool.git_run(repo_dir.clone(), ["push".clone(), "-u".clone(), "origin".clone(), "HEAD".clone()]) {
+        fail tool.ToolError.Message { text: "could not push ${url}" }
+    }
+    let _ = tool.git_run(repo_dir.clone(), ["push".clone(), "origin".clone(), "v1".clone()])
+
+    tool.save_agents_state(paths.clone(), tool.AgentsState {
+        repo: "${owner}/${name}".clone(),
+        source: source.clone(),
+        url: url.clone(),
+        branch: branch_name.clone(),
+        last_version: "v1".clone(),
+        hashes: tool.repo_hashes(repo_dir.clone()),
+    })?
+
+    std.sys.Stdio.write_out("Created ${url} (v1)\n")?
+    std.sys.Stdio.write_out("AGENTS.md targets: ${std.text.join(agents_targets, ", ")}\n")?
+    std.sys.Stdio.write_out("Skill targets: ${std.text.join(skill_targets, ", ")}\n")?
+    0
+}
+
+fn agents_sync(paths: tool.Paths) -> u8
+needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
+fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let state = match tool.load_agents_state(paths.clone()) {
+        Option.Some(value) => value,
+        Option.None => fail tool.ToolError.Message { text: "no agents repository configured; run `tool agents setup` first" },
+    }
+    let repo_dir = tool.agents_repo_dir(paths.clone())
+    if !(std.sys.Fs.exists(repo_dir.clone())?) {
+        let root = tool.agents_root(paths.clone())
+        std.sys.Fs.make_dir_all(root)?
+        if !tool.git_run("".clone(), ["clone".clone(), state.url.clone(), repo_dir.clone()]) {
+            fail tool.ToolError.Message { text: "could not clone ${state.url}" }
+        }
+    }
+    let _ = tool.git_run(repo_dir.clone(), ["fetch".clone(), "--tags".clone(), "origin".clone()])
+    let _ = tool.git_run(repo_dir.clone(), ["pull".clone(), "--ff-only".clone(), "origin".clone(), state.branch.clone()])
+
+    let config = match tool.load_agents_config(repo_dir.clone()) {
+        Option.Some(value) => value,
+        Option.None => fail tool.ToolError.Message { text: "repository has no ${tool.AGENTS_CONFIG_FILE}" },
+    }
+
+    let current_hashes = tool.repo_hashes(repo_dir.clone())
+    let remote_changed = std.text.join(state.hashes.clone(), "\n") != std.text.join(current_hashes.clone(), "\n")
+    if remote_changed {
+        tool.install_from_repo(repo_dir.clone(), config.clone())
+        std.sys.Stdio.write_out("Applied repository changes to local targets\n")?
+    }
+
+    let local_changed = tool.collect_local_changes(repo_dir.clone(), config.clone())
+    let pushed_version = state.last_version.clone()
+    if local_changed {
+        let _ = tool.git_run(repo_dir.clone(), ["add".clone(), "-A".clone()])
+        if tool.git_run(repo_dir.clone(), ["commit".clone(), "-m".clone(), "Update agents".clone()]) {
+            let next = tool.next_version_tag(repo_dir.clone())
+            let _ = tool.git_run(repo_dir.clone(), ["tag".clone(), next.clone()])
+            if tool.git_run(repo_dir.clone(), ["push".clone(), "origin".clone(), "HEAD".clone()]) {
+                let _ = tool.git_run(repo_dir.clone(), ["push".clone(), "origin".clone(), next.clone()])
+                pushed_version = next.clone()
+                std.sys.Stdio.write_out("Pushed local changes as ${next}\n")?
+            } else {
+                std.sys.Stdio.write_out("Could not push changes to ${state.url}\n")?
+            }
+        }
+    }
+
+    let latest = tool.latest_version_tag(repo_dir.clone())
+    let version = if latest.len() > 0 { latest.clone() } else { pushed_version.clone() }
+    tool.save_agents_state(paths.clone(), tool.AgentsState {
+        repo: state.repo.clone(),
+        source: state.source.clone(),
+        url: state.url.clone(),
+        branch: state.branch.clone(),
+        last_version: version.clone(),
+        hashes: tool.repo_hashes(repo_dir.clone()),
+    })?
+    std.sys.Stdio.write_out("Synced ${state.repo} at ${version}\n")?
+    0
+}
+
+fn agents_status(paths: tool.Paths) -> u8
+needs { std.sys.Fs, std.sys.Stdio }
+fails { std.sys.IoError } {
+    let state = match tool.load_agents_state(paths.clone()) {
+        Option.Some(value) => value,
+        Option.None => {
+            std.sys.Stdio.write_out("no agents repository configured\n")?
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out("repository: ${state.repo}\n")?
+    std.sys.Stdio.write_out("url: ${state.url}\n")?
+    std.sys.Stdio.write_out("version: ${state.last_version}\n")?
+    let repo_dir = tool.agents_repo_dir(paths.clone())
+    if tool.load_agents_config(repo_dir) is .Some(config) {
+        std.sys.Stdio.write_out("AGENTS.md targets: ${std.text.join(config.agents_md, ", ")}\n")?
+        std.sys.Stdio.write_out("Skill targets: ${std.text.join(config.skill_targets, ", ")}\n")?
+    }
+    0
+}
+
+fn agents_versions(paths: tool.Paths) -> u8
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Process }
+fails { std.sys.IoError } {
+    let state = match tool.load_agents_state(paths.clone()) {
+        Option.Some(value) => value,
+        Option.None => {
+            std.sys.Stdio.write_out("no agents repository configured\n")?
+            return 1
+        }
+    }
+    let repo_dir = tool.agents_repo_dir(paths.clone())
+    let raw = tool.git_stdout(repo_dir, ["tag".clone(), "--list".clone()])
+    if raw.is_empty() {
+        std.sys.Stdio.write_out("no versions\n")?
+        return 0
+    }
+    for line in raw.lines() {
+        let tag = line.trim().clone()
+        if tag.len() == 0 {
+            continue
+        }
+        if tag == state.last_version {
+            std.sys.Stdio.write_out("${tag} (current)\n")?
+        } else {
+            std.sys.Stdio.write_out("${tag}\n")?
+        }
+    }
+    0
+}
+
+fn agents_rollback(args: Vec<str>, paths: tool.Paths) -> u8
+needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
+fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    if args.len() == 0 {
+        fail tool.ToolError.Message { text: "usage: tool agents rollback <VERSION>" }
+    }
+    let state = match tool.load_agents_state(paths.clone()) {
+        Option.Some(value) => value,
+        Option.None => fail tool.ToolError.Message { text: "no agents repository configured; run `tool agents setup` first" },
+    }
+    let version = args[0].clone()
+    let repo_dir = tool.agents_repo_dir(paths.clone())
+    let tags = tool.git_stdout(repo_dir.clone(), ["tag".clone(), "--list".clone()])
+    if !tags.lines().contains(version.clone()) {
+        fail tool.ToolError.Message { text: "unknown version '${version}'" }
+    }
+    let branch = if state.branch.is_empty() { "main".clone() } else { state.branch.clone() }
+    let _ = tool.git_run(repo_dir.clone(), ["checkout".clone(), version.clone()])
+    let config = match tool.load_agents_config(repo_dir.clone()) {
+        Option.Some(value) => value,
+        Option.None => {
+            let _ = tool.git_run(repo_dir.clone(), ["checkout".clone(), branch.clone()])
+            fail tool.ToolError.Message { text: "version ${version} has no ${tool.AGENTS_CONFIG_FILE}" }
+        }
+    }
+    tool.install_from_repo(repo_dir.clone(), config)
+    let hashes = tool.repo_hashes(repo_dir.clone())
+    let _ = tool.git_run(repo_dir.clone(), ["checkout".clone(), branch.clone()])
+    tool.save_agents_state(paths.clone(), tool.AgentsState {
+        repo: state.repo.clone(),
+        source: state.source.clone(),
+        url: state.url.clone(),
+        branch: branch.clone(),
+        last_version: version.clone(),
+        hashes: hashes,
+    })?
+    std.sys.Stdio.write_out("Rolled back to ${version}\n")?
+    0
+}
+
+pub fn agents_command(args: Vec<str>, paths: tool.Paths) -> u8
+needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, http.Client }
+fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    if args.len() == 0 {
+        tool.agents_help()?
+        return 0
+    }
+    let sub = args[0].clone()
+    let rest = args.slice(1, args.len())
+    if sub == "setup" {
+        return tool.agents_setup(rest, paths)?
+    }
+    if sub == "sync" {
+        return tool.agents_sync(paths)?
+    }
+    if sub == "status" {
+        return tool.agents_status(paths)?
+    }
+    if sub == "versions" {
+        return tool.agents_versions(paths)?
+    }
+    if sub == "rollback" {
+        return tool.agents_rollback(rest, paths)?
+    }
+    if sub == "help" || sub == "--help" || sub == "-h" {
+        tool.agents_help()?
+        return 0
+    }
+    fail tool.ToolError.Message { text: "unknown agents command '${sub}'" }
+}
+
+pub fn agents_sync_command(paths: tool.Paths) -> u8
+needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
+fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    tool.agents_sync(paths)?
+}
+
+test "version numbers" {
+    assert tool.parse_version_number("v1") == 1
+    assert tool.parse_version_number("v12") == 12
+    assert tool.parse_version_number("bad") == 0
+}
+
