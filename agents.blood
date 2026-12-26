@@ -303,16 +303,38 @@ fn collect_local_changes(repo_dir: str, config: tool.AgentsConfig) -> bool needs
     changed
 }
 
-fn github_token() -> Option<str> needs { std.sys.Env } {
+fn gh_cli_token() -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("gh".clone())
+    std.sys.arg(mut cmd, "auth".clone())
+    std.sys.arg(mut cmd, "token".clone())
+    let out = try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        _ => return Option.None
+    }
+    let token = out.stdout.trim().clone()
+    if token.len() > 0 {
+        Option.Some(token)
+    } else {
+        Option.None
+    }
+}
+
+fn github_token() -> Option<str> needs { std.sys.Env, std.sys.Process } {
     if std.sys.Env.var("GITHUB_TOKEN") is .Some(token) {
         if token.len() > 0 {
             return Option.Some(token)
         }
     }
-    std.sys.Env.var("GH_TOKEN")
+    if std.sys.Env.var("GH_TOKEN") is .Some(token) {
+        if token.len() > 0 {
+            return Option.Some(token)
+        }
+    }
+    tool.gh_cli_token()
 }
 
-fn github_request(method: str, url: str, body: str) -> Option<(u16, str)> needs { http.Client, std.sys.Env } {
+fn github_request(method: str, url: str, body: str) -> Option<(u16, str)> needs { http.Client, std.sys.Env, std.sys.Process } {
     let req = if method == "POST" {
         http.ClientRequest.post(url.clone())
     } else {
@@ -351,14 +373,14 @@ fn github_request(method: str, url: str, body: str) -> Option<(u16, str)> needs 
     Option.Some((resp.status, text))
 }
 
-fn github_repo_exists(owner: str, name: str) -> bool needs { http.Client, std.sys.Env } {
+fn github_repo_exists(owner: str, name: str) -> bool needs { http.Client, std.sys.Env, std.sys.Process } {
     match tool.github_request("GET".clone(), "https://api.github.com/repos/${owner}/${name}", "".clone()) {
         Option.Some(pair) => pair.0 == 200,
         Option.None => false,
     }
 }
 
-fn github_create_repo(owner: str, name: str, username: str) -> bool needs { http.Client, std.sys.Env } {
+fn github_create_repo(owner: str, name: str, username: str) -> bool needs { http.Client, std.sys.Env, std.sys.Process } {
     let url = if owner == username {
         "https://api.github.com/user/repos".clone()
     } else {
@@ -477,7 +499,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
             fail tool.ToolError.Message { text: "repository ${owner}/${name} does not exist" }
         }
         if !tool.github_create_repo(owner.clone(), name.clone(), config.username.clone()) {
-            fail tool.ToolError.Message { text: "could not create github.com/${owner}/${name}; is GITHUB_TOKEN set?" }
+            fail tool.ToolError.Message { text: "could not create github.com/${owner}/${name}; sign in with `gh auth login` or set GITHUB_TOKEN" }
         }
         std.sys.Stdio.write_out("Created github.com/${owner}/${name}\n")?
     }
@@ -764,4 +786,5 @@ test "version numbers" {
     assert tool.parse_version_number("v12") == 12
     assert tool.parse_version_number("bad") == 0
 }
+
 
