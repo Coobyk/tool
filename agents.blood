@@ -377,30 +377,6 @@ struct NewRepoBody {
     private: bool,
 }
 
-fn clone_url_for(source: str, owner: str, name: str) -> str {
-    if source == "gitlab" {
-        "https://gitlab.com/${owner}/${name}.git".clone()
-    } else if source == "tangled" {
-        "https://tangled.org/${owner}/${name}"
-    } else if source == "gitcafe" {
-        "https://git.cafe/${owner}/${name}.git".clone()
-    } else {
-        "https://github.com/${owner}/${name}.git".clone()
-    }
-}
-
-fn repo_web_url(source: str, owner: str, name: str) -> str {
-    if source == "gitlab" {
-        "https://gitlab.com/${owner}/${name}".clone()
-    } else if source == "tangled" {
-        "https://tangled.org/${owner}/${name}"
-    } else if source == "gitcafe" {
-        "https://git.cafe/${owner}/${name}"
-    } else {
-        "https://github.com/${owner}/${name}".clone()
-    }
-}
-
 fn agent_candidates() -> Vec<str> {
     let out: Vec<str> = []
     out.push("~/AGENTS.md".clone())
@@ -439,7 +415,7 @@ fn repo_has_user_content(repo_dir: str) -> bool needs { std.sys.Fs } {
 pub fn agents_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("tool agents - manage AGENTS.md and skills in a git repository\n")?
     std.sys.Stdio.write_out("\nUsage:\n")?
-    std.sys.Stdio.write_out("  tool agents setup [--source SRC] [--owner OWNER] [--name NAME]\n")?
+    std.sys.Stdio.write_out("  tool agents setup [--owner OWNER] [--name NAME]\n")?
     std.sys.Stdio.write_out("  tool agents sync\n")?
     std.sys.Stdio.write_out("  tool agents status\n")?
     std.sys.Stdio.write_out("  tool agents versions\n")?
@@ -477,26 +453,12 @@ fn agents_setup(args: Vec<str>, paths: tool.Paths) -> u8
 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let config = tool.load_config(paths.clone())? ?? tool.default_config()
-    let source_default = if config.default_source.is_empty() {
-        "github".clone()
-    } else {
-        config.default_source.clone()
-    }
-    let source_arg = tool.flag_value(args.clone(), "--source".clone())
     let owner_arg = tool.flag_value(args.clone(), "--owner".clone())
     let name_arg = tool.flag_value(args.clone(), "--name".clone())
     let url_arg = tool.flag_value(args.clone(), "--url".clone())
+    let source = "github".clone()
 
     std.sys.Stdio.write_out("tool agents setup\n")?
-    let source_input = match source_arg {
-        Option.Some(value) => value,
-        Option.None => tool.prompt_with_default("Source [${source_default}]: ", source_default.clone())?,
-    }
-    let source = if source_input.is_empty() {
-        source_default.clone()
-    } else {
-        tool.normalize_source(source_input)?
-    }
     let owner_input = match owner_arg {
         Option.Some(value) => value,
         Option.None => tool.prompt_with_default("Repository owner [${config.username}]: ", config.username.clone())?,
@@ -509,7 +471,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let name = if name_input.is_empty() { "agents".clone() } else { name_input.clone() }
 
     let explicit_url = url_arg is .Some
-    if !explicit_url && source == "github" && !tool.github_repo_exists(owner.clone(), name.clone()) {
+    if !explicit_url && !tool.github_repo_exists(owner.clone(), name.clone()) {
         let answer = tool.prompt_with_default("Create github.com/${owner}/${name}? [Y/n]: ", "y".clone())?
         let lower = std.text.lower(answer.clone())
         if lower == "n" || lower == "no" {
@@ -523,7 +485,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
 
     let url = match url_arg {
         Option.Some(value) => value,
-        Option.None => tool.clone_url_for(source.clone(), owner.clone(), name.clone()),
+        Option.None => "https://github.com/${owner}/${name}.git".clone(),
     }
     let repo_dir = tool.agents_repo_dir(paths.clone())
     let root = tool.agents_root(paths.clone())
