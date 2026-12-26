@@ -1,6 +1,6 @@
 namespace tool
 
-const VERSION: str = "0.1.16"
+const VERSION: str = "0.1.17"
 
 fn display_version(value: str) -> str {
     if value.is_empty() {
