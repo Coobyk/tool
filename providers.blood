@@ -379,8 +379,61 @@ fn fetch_tangled_release(project: str, version: Option<str>) -> tool.Release nee
 }
 
 /// Loads the public package registry. It is optional; direct installs still work.
+pub struct ReleaseRequest {
+    pub url: str,
+    pub token: Option<str>,
+}
+
+pub fn prepare_github_release_request(target: tool.Target, version: Option<str>) -> Option<tool.ReleaseRequest> needs { std.sys.Env } {
+    if target.source != "github" {
+        return Option.None
+    }
+    let parts = target.project.split("/")
+    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
+        return Option.None
+    }
+    let url = tool.release_url(parts[0].clone(), parts[1].clone(), version)
+    let token: Option<str> = if std.sys.Env.var("GITHUB_TOKEN") is .Some(value) {
+        if value.len() > 0 {
+            Option.Some(value)
+        } else {
+            std.sys.Env.var("GH_TOKEN")
+        }
+    } else {
+        std.sys.Env.var("GH_TOKEN")
+    }
+    Option.Some(tool.ReleaseRequest { url: url, token: token })
+}
+
+pub fn fetch_release_request(request: tool.ReleaseRequest) -> tool.Release needs { http.Client } fails { tool.ToolError, std.json.Bad } {
+    let req = http.ClientRequest.get(request.url.clone())
+    let req = try {
+        req.with_header("Accept", "application/vnd.github+json")?
+    } catch {
+        _ => fail tool.ToolError.Message { text: "invalid Accept header" }
+    }
+    let req = try {
+        req.with_header("User-Agent", "tool")?
+    } catch {
+        _ => fail tool.ToolError.Message { text: "invalid User-Agent header" }
+    }
+    let req = match request.token {
+        Option.Some(token) => try {
+            req.with_bearer(token)?
+        } catch {
+            _ => fail tool.ToolError.Message { text: "invalid GitHub token header" }
+        },
+        Option.None => req,
+    }
+    let resp = tool.execute_client(req)?
+    let text = tool.response_text(resp, "github".clone())?
+    std.json.decode<tool.Release>(text)?
+}
+
 pub fn fetch_registry() -> tool.Registry needs { http.Client, std.sys.Env } fails { tool.ToolError, std.json.Bad } {
-    let url = tool.registry_url()
+    let base = tool.registry_url()
+    let sep = if base.contains("?") { "&" } else { "?" }
+    let url = "${base}${sep}t=${std.perf.now_ns()}"
     let text = tool.fetch_text(url, "registry".clone(), "application/json")?
     std.json.decode<tool.Registry>(text)?
 }

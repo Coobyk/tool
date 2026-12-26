@@ -1,5 +1,4 @@
 const GITHUB_API = "https://api.github.com";
-const CACHE_SECONDS = 300;
 const RELEASE_PATH = /^\/repos\/[^/]+\/[^/]+\/releases(?:\/.*)?$/;
 const REGISTRY_REPO = "Coobyk/registry";
 const MAX_FIELD_LENGTH = 80;
@@ -11,7 +10,7 @@ function jsonError(status, message) {
   });
 }
 
-async function proxyGitHub(request, url, env, ctx) {
+async function proxyGitHub(request, url, env) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return jsonError(405, "method not allowed");
   }
@@ -24,21 +23,11 @@ async function proxyGitHub(request, url, env, ctx) {
   const upstream = new URL(path, GITHUB_API);
   upstream.search = url.search;
 
-  const cacheKey = new Request(upstream.toString(), { method: "GET" });
-  const cache = caches.default;
-  const incomingAuth = request.headers.get("Authorization");
-  const useCache = !incomingAuth;
-  if (useCache) {
-    const cached = await cache.match(cacheKey);
-    if (cached) {
-      return cached;
-    }
-  }
-
   const headers = new Headers({
     Accept: "application/vnd.github+json",
     "User-Agent": "tool-registry",
   });
+  const incomingAuth = request.headers.get("Authorization");
   if (incomingAuth) {
     headers.set("Authorization", incomingAuth);
   } else if (env.GITHUB_TOKEN) {
@@ -46,16 +35,9 @@ async function proxyGitHub(request, url, env, ctx) {
   }
 
   const response = await fetch(upstream, { headers });
-  if (!response.ok) {
-    return response;
-  }
-
-  const cachedResponse = new Response(response.body, response);
-  cachedResponse.headers.set("Cache-Control", `public, max-age=${CACHE_SECONDS}`);
-  if (useCache) {
-    ctx.waitUntil(cache.put(cacheKey, cachedResponse.clone()));
-  }
-  return cachedResponse;
+  const out = new Response(response.body, response);
+  out.headers.set("Cache-Control", "no-store");
+  return out;
 }
 
 function cleanField(value) {
@@ -122,7 +104,7 @@ export default {
       return submitRegistry(request, env);
     }
     if (url.pathname === "/github" || url.pathname.startsWith("/github/")) {
-      return proxyGitHub(request, url, env, ctx);
+      return proxyGitHub(request, url, env);
     }
     return env.ASSETS.fetch(request);
   },

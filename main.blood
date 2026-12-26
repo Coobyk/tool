@@ -424,6 +424,7 @@ fn do_install(
     asset_hint: Option<str>,
     name_override: Option<str>,
     updating: bool,
+    prefetched: Option<tool.Release>,
 ) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let state = tool.load_state(paths)?
@@ -453,7 +454,10 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         updating,
     )?
 
-    let release = tool.fetch_release(target.clone(), version)?
+    let release = match prefetched {
+        Option.Some(value) => value,
+        Option.None => tool.fetch_release(target.clone(), version)?,
+    }
     if existing is .Some(index) && state.packages[index].current == release.tag {
         let pkg = state.packages[index].clone()
         let executable_path = tool.binary_path(paths.clone(), pkg.name.clone(), pkg.current.clone(), pkg.binary.clone())
@@ -596,7 +600,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let wanted = if spec is .Some(value) { value.clone() } else { "" }
     let resolved = tool.resolve_install_target(paths.clone(), wanted)?
     let (chosen_version, explicit_version) = tool.choose_install_version(version, resolved.version)
-    tool.do_install(paths, resolved.target, chosen_version, explicit_version, resolved.entry, asset_hint, name_override, false)?
+    tool.do_install(paths, resolved.target, chosen_version, explicit_version, resolved.entry, asset_hint, name_override, false, .None)?
 }
 
 fn self_update(paths: tool.Paths) -> bool
@@ -628,7 +632,28 @@ fails { tool.ToolError, std.sys.IoError, std.json.Bad } {
     true
 }
 
-fn update_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, http.Client }
+struct UpdateJob {
+    name: str,
+    target: tool.Target,
+    pin: Option<str>,
+    entry: Option<tool.RegistryEntry>,
+}
+
+struct UpdateCheck {
+    release: Option<tool.Release>,
+    failed: bool,
+}
+
+fn check_release(request: tool.ReleaseRequest) -> tool.UpdateCheck needs { http.Client } {
+    try {
+        let release = tool.fetch_release_request(request)?
+        tool.UpdateCheck { release: Option.Some(release), failed: false }
+    } catch {
+        _ => tool.UpdateCheck { release: Option.None, failed: true }
+    }
+}
+
+fn update_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let _ = tool.self_update(paths.clone())?
     let state = tool.load_state(paths)?
@@ -646,20 +671,54 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         return 0
     }
     if args.is_empty() {
+        let jobs: Vec<tool.UpdateJob> = []
         for pkg in state.packages {
             let target = tool.target_from_state(pkg.clone())
             let entry = tool.registry_entry_for(registry, pkg.clone())
             let pin: Option<str> = if entry is .Some(value) { tool.registry_pin(value.clone()) } else { Option.None }
+            jobs.push(tool.UpdateJob { name: pkg.name.clone(), target: target, pin: pin, entry: entry })
+        }
+        let prefetched: Vec<Option<tool.Release>> = []
+        let requests: Vec<tool.ReleaseRequest> = []
+        let request_jobs: Vec<u64> = []
+        for i in 0..jobs.len() {
+            prefetched.push(Option.None)
+            if tool.prepare_github_release_request(jobs[i].target.clone(), jobs[i].pin.clone()) is .Some(request) {
+                requests.push(request)
+                request_jobs.push(i)
+            }
+        }
+        let checks = std.tasks.par_map(requests.view_of(), { request => tool.check_release(request) })
+        let had_error = false
+        for k in 0..checks.len() {
+            let check = checks[k]
+            let index = request_jobs[k]
+            if check.failed {
+                std.sys.Stdio.write_out("${jobs[index].name}: could not check for updates\n")?
+                had_error = true
+            } else {
+                prefetched[index] = check.release.clone()
+            }
+        }
+        for i in 0..jobs.len() {
+            let job = jobs[i]
+            if had_error && prefetched[i] is .None && job.target.source == "github" {
+                continue
+            }
             let _ = tool.do_install(
                 paths,
-                target,
-                pin,
+                job.target.clone(),
+                job.pin.clone(),
                 false,
-                entry,
+                job.entry.clone(),
                 .None,
-                .Some(pkg.name.clone()),
+                Option.Some(job.name.clone()),
                 true,
+                prefetched[i].clone(),
             )?
+        }
+        if had_error {
+            return 1
         }
         return 0
     }
@@ -685,6 +744,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
             .None,
             .Some(pkg.name.clone()),
             true,
+            .None,
         )?
     }
     0
@@ -1078,7 +1138,7 @@ fails { std.sys.IoError } {
 }
 
 fn tui_execute_action(paths: tool.Paths, action: tool.TuiAction) -> u8
-needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, http.Client }
+needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     match action {
         .Quit => 0,
@@ -1093,7 +1153,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
             let updating = tool.find_package(state, name.clone()).is_some()
             let target = tool.Target { source: entry.source.clone(), project: entry.repo.clone() }
             let pin = tool.registry_pin(entry.clone())
-            tool.do_install(paths, target, pin, false, Option.Some(entry.clone()), .None, .Some(name), updating)?
+            tool.do_install(paths, target, pin, false, Option.Some(entry.clone()), .None, .Some(name), updating, .None)?
         }
         .Update { name } => tool.update_command([name.clone()], paths)?,
         .Remove { name } => tool.remove_command([name.clone()], paths)?,
@@ -1102,7 +1162,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
 }
 
 fn tui_command(paths: tool.Paths) -> u8
-needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Tty, http.Client }
+needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Tty, std.tasks.Tasks, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
         fail tool.ToolError.Message { text: "`tool tui` requires an interactive terminal" }
@@ -1257,7 +1317,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     0
 }
 
-pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Tty, http.Client }
+pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Tty, std.tasks.Tasks, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let paths = tool.paths()?
     let has_config = std.sys.Fs.exists(paths.config.clone())?
@@ -1324,7 +1384,8 @@ fn print_error(text: str) needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { http.Client.Host } {
+    provide { std.tasks.PoolTasks } {
+      provide { http.Client.Host } {
         try {
             tool.dispatch(std.os.args())?
         } catch {
@@ -1345,6 +1406,7 @@ pub fn main() -> u8 {
                 1
             }
         }
+      }
     }
 }
 

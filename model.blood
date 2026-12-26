@@ -454,10 +454,11 @@ pub fn choose_asset(
 
 pub fn release_url(owner: str, repo: str, version: Option<str>) -> str needs { std.sys.Env } {
     let base = "${tool.github_api_base()}/repos/$owner/$repo/releases"
+    let nonce = std.perf.now_ns()
     if version is .Some(tag) {
-        "$base/tags/${tag.replace("/", "%2F")}"
+        "$base/tags/${tag.replace("/", "%2F")}?t=${nonce}"
     } else {
-        "$base/latest"
+        "$base/latest?t=${nonce}"
     }
 }
 
