@@ -511,6 +511,23 @@ pub fn choose_asset(
     if !os_only.is_empty() {
         return tool.unique_best_archive(os_only)
     }
+    if exact.is_empty() && os_only.is_empty() {
+        let any_os_tagged = false
+        for candidate in candidates.clone() {
+            let lower = std.text.lower(candidate.name.clone())
+            if ascii_contains(lower.clone(), "linux") || ascii_contains(lower.clone(), "windows") ||
+                ascii_contains(lower.clone(), "macos") || ascii_contains(lower.clone(), "darwin") ||
+                ascii_contains(lower.clone(), "osx") || ascii_contains(lower.clone(), "win64") ||
+                ascii_contains(lower.clone(), "win32") || ascii_contains(lower.clone(), "android") {
+                any_os_tagged = true
+            }
+        }
+        if any_os_tagged {
+            fail tool.ToolError.Message {
+                text: "no asset for ${platform.os}/${platform.arch}; available: ${std.text.join(names, ", ")}"
+            }
+        }
+    }
     if candidates.len() == 1 {
         return tool.AssetChoice { selected: .Some(candidates[0].clone()), candidates: candidates }
     }
@@ -621,6 +638,18 @@ test "legacy state without source defaults to empty" {
     let text = r#"{"packages":[{"name":"btree","repo":"Coobyk/btree","current":"v1","versions":["v1"],"binary":"btree"}]}"#
     let back = std.json.decode<tool.State>(text)?
     assert back.packages[0].source.is_empty()
+}
+
+test "rejects assets built for another platform" {
+    let assets: Vec<tool.Asset> = []
+    assets.push(tool.Asset { name: "btree-linux-x86_64.tar.gz", url: "https://example.com/x", size: 1 })
+    let choice = try {
+        tool.choose_asset(assets, .None, tool.Platform { os: "windows".clone(), arch: "x86_64".clone() })?
+    } catch {
+        tool.ToolError.Message { .. } => tool.AssetChoice { selected: .None, candidates: [] }
+    }
+    assert choice.selected is .None
+    assert choice.candidates.len() == 0
 }
 
 test "blake3 hex encoding" {
