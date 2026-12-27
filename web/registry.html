@@ -316,6 +316,14 @@
         color: var(--fg-strong);
       }
 
+      .pkg-platforms {
+        padding: 0 0.3rem;
+        border: 1px solid var(--line-strong);
+        font-family: var(--font-mono);
+        font-size: 0.62rem;
+        color: var(--dim);
+      }
+
       .pkg-desc {
         margin-top: 0.15rem;
         color: var(--muted);
@@ -630,6 +638,9 @@
           const line = el('div', 'pkg-line');
           line.appendChild(el('span', 'pkg-name', pkg.name));
           if (pkg.version) line.appendChild(el('span', 'pkg-version', pkg.version));
+          if (Array.isArray(pkg.platforms) && pkg.platforms.length) {
+            line.appendChild(el('span', 'pkg-platforms', pkg.platforms.join(', ')));
+          }
           if (pkg.repo) {
             const repo = el('a', 'pkg-repo', pkg.repo + ' ↗');
             repo.href = `https://github.com/${pkg.repo}`;
