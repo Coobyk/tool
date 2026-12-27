@@ -468,6 +468,11 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     if !tool.valid_package_name(name) {
         fail tool.ToolError.Message { text: "invalid package name '$name'" }
     }
+    if entry is .Some(value) && !tool.entry_supports_platform(value.clone(), tool.target_platform()) {
+        fail tool.ToolError.Message {
+            text: "${name} is only available on ${std.text.join(value.platforms, ", ")}"
+        }
+    }
     let desktop = if entry is .Some(value) { tool.is_desktop_entry(value.clone()) } else { false }
     let description = if entry is .Some(value) { value.description.clone() } else { "" }
     let requested_aliases: Vec<str> = if entry is .Some(value) {
@@ -1621,8 +1626,8 @@ test "replacing a package keeps other packages" {
 
 test "registry matching filters and sorts entries" {
     let packages: Vec<tool.RegistryEntry> = []
-    packages.push(tool.RegistryEntry { id: "2".clone(), name: "spectra".clone(), source: "github".clone(), repo: "Coobyk/spectra".clone(), description: "terminal color helper".clone(), version: "v9.9.9".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), asset_linux_blake3: "".clone(), asset_windows_blake3: "".clone(), asset_macos_blake3: "".clone(), aliases: Vec.new<str>() })
-    packages.push(tool.RegistryEntry { id: "1".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "disk usage".clone(), version: "".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), asset_linux_blake3: "".clone(), asset_windows_blake3: "".clone(), asset_macos_blake3: "".clone(), aliases: Vec.new<str>() })
+    packages.push(tool.RegistryEntry { id: "2".clone(), name: "spectra".clone(), source: "github".clone(), repo: "Coobyk/spectra".clone(), description: "terminal color helper".clone(), version: "v9.9.9".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), asset_linux_blake3: "".clone(), asset_windows_blake3: "".clone(), asset_macos_blake3: "".clone(), platforms: Vec.new<str>(), aliases: Vec.new<str>() })
+    packages.push(tool.RegistryEntry { id: "1".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "disk usage".clone(), version: "".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), asset_linux_blake3: "".clone(), asset_windows_blake3: "".clone(), asset_macos_blake3: "".clone(), platforms: Vec.new<str>(), aliases: Vec.new<str>() })
     let registry = tool.Registry { schema: 1, packages: packages }
     let all = tool.registry_matches(registry.clone(), "".clone())
     assert all.len() == 2
@@ -1635,7 +1640,7 @@ test "registry matching filters and sorts entries" {
 
 test "registry pins match the installed source and repo" {
     let packages: Vec<tool.RegistryEntry> = []
-    packages.push(tool.RegistryEntry { id: "1".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "disk usage".clone(), version: "v0.2.1".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), asset_linux_blake3: "".clone(), asset_windows_blake3: "".clone(), asset_macos_blake3: "".clone(), aliases: Vec.new<str>() })
+    packages.push(tool.RegistryEntry { id: "1".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "disk usage".clone(), version: "v0.2.1".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), asset_linux_blake3: "".clone(), asset_windows_blake3: "".clone(), asset_macos_blake3: "".clone(), platforms: Vec.new<str>(), aliases: Vec.new<str>() })
     let registry = tool.Registry { schema: 1, packages: packages }
     let pkg = tool.PackageState { name: "btree", repo: "Coobyk/btree", source: "github".clone(), current: "v0.2.0", versions: ["v0.2.0"], binary: "btree", kind: "".clone(), description: "".clone(), aliases: Vec.new<str>() }
     assert tool.registry_pin_for(registry.clone(), pkg.clone()) is .Some(pin) && pin == "v0.2.1"
@@ -1672,6 +1677,7 @@ test "desktop windows asset hint selects the portable build" {
         asset_linux_blake3: "",
         asset_windows_blake3: "",
         asset_macos_blake3: "",
+        platforms: Vec.new<str>(),
         aliases: Vec.new<str>(),
     }
     let platform = tool.Platform { os: "windows".clone(), arch: "x86_64".clone() }

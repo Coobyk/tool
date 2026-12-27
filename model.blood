@@ -84,6 +84,8 @@ pub struct RegistryEntry {
     @std.Json(default)
     pub asset_macos_blake3: str
     @std.Json(default)
+    pub platforms: Vec<str>
+    @std.Json(default)
     pub aliases: Vec<str>
 }
 
@@ -236,6 +238,13 @@ pub fn registry_asset_hint(entry: tool.RegistryEntry, platform: tool.Platform) -
     } else {
         .Some(hint)
     }
+}
+
+pub fn entry_supports_platform(entry: tool.RegistryEntry, platform: tool.Platform) -> bool {
+    if entry.platforms.is_empty() {
+        return true
+    }
+    entry.platforms.contains(platform.os.clone())
 }
 
 pub fn registry_asset_digest(entry: tool.RegistryEntry, platform: tool.Platform) -> str {
@@ -581,7 +590,7 @@ test "version comparison" {
 
 test "registry lookup and bare names" {
     let packages: Vec<tool.RegistryEntry> = []
-    packages.push(tool.RegistryEntry { id: "01966f4c-6d7b-7d31-9d02-6c3f0e5b8a11".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "".clone(), version: "".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), asset_linux_blake3: "".clone(), asset_windows_blake3: "".clone(), asset_macos_blake3: "".clone(), aliases: Vec.new<str>() })
+    packages.push(tool.RegistryEntry { id: "01966f4c-6d7b-7d31-9d02-6c3f0e5b8a11".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "".clone(), version: "".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), asset_linux_blake3: "".clone(), asset_windows_blake3: "".clone(), asset_macos_blake3: "".clone(), platforms: Vec.new<str>(), aliases: Vec.new<str>() })
     let registry = tool.Registry { schema: 1, packages: packages }
     let found = tool.registry_lookup(registry, "BTREE")
     assert found is .Some(entry) && entry.repo == "Coobyk/btree"
@@ -683,6 +692,7 @@ test "registry digests verify downloaded assets" {
         asset_linux_blake3: digest.clone(),
         asset_windows_blake3: "",
         asset_macos_blake3: "",
+        platforms: Vec.new<str>(),
         aliases: Vec.new<str>(),
     }
     let platform = tool.Platform { os: "linux".clone(), arch: "x86_64".clone() }
