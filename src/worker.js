@@ -1,5 +1,5 @@
 const GITHUB_API = "https://api.github.com";
-const RELEASE_PATH = /^\/repos\/[^/]+\/[^/]+\/releases(?:\/.*)?$/;
+const ALLOWED_PATH = /^\/repos\/[^/]+\/[^/]+\/(?:releases(?:\/.*)?|contents(?:\/.*)?)$/;
 const REGISTRY_REPO = "Coobyk/registry";
 const MAX_FIELD_LENGTH = 80;
 
@@ -16,15 +16,16 @@ async function proxyGitHub(request, url, env) {
   }
 
   const path = url.pathname.slice("/github".length);
-  if (!RELEASE_PATH.test(path)) {
+  if (!ALLOWED_PATH.test(path)) {
     return jsonError(404, "not found");
   }
 
   const upstream = new URL(path, GITHUB_API);
   upstream.search = url.search;
 
+  const accept = request.headers.get("Accept");
   const headers = new Headers({
-    Accept: "application/vnd.github+json",
+    Accept: accept || "application/vnd.github+json",
     "User-Agent": "tool-registry",
   });
   const incomingAuth = request.headers.get("Authorization");

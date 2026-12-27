@@ -433,7 +433,7 @@ pub fn fetch_release_request(request: tool.ReleaseRequest) -> tool.Release needs
 pub fn fetch_registry() -> tool.Registry needs { http.Client, std.sys.Env } fails { tool.ToolError, std.json.Bad } {
     let base = tool.registry_url()
     let text = if base.contains("raw.githubusercontent.com") {
-        let url = "https://api.github.com/repos/Coobyk/registry/contents/registry.json"
+        let url = "${tool.github_api_base()}/repos/Coobyk/registry/contents/registry.json"
         tool.fetch_text(url, "github".clone(), "application/vnd.github.raw")?
     } else {
         let sep = if base.contains("?") { "&" } else { "?" }
