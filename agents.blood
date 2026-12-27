@@ -534,6 +534,7 @@ fn agent_candidates() -> Vec<str> {
     out.push("~/.agentastic/AGENTS.md".clone())
     out.push("~/.codex/AGENTS.md".clone())
     out.push("~/.claude/AGENTS.md".clone())
+    out.push("~/.agents/AGENTS.md".clone())
     out
 }
 
