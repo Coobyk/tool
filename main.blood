@@ -1128,57 +1128,73 @@ fn tui_render(
     visible: u64,
     cols: u64,
     message: str,
-) -> str {
-    let out = "tool tui   "
+) -> str needs { std.sys.Stdio } {
+    let out = "${tool.paint_bold(tool.paint_cyan("tool tui".clone()))}   "
     if installed_view {
-        out.push("Registry   [Installed]")
+        out.push(tool.paint_bold("Registry".clone()))
+        out.push(tool.paint_dim("   [Installed]".clone()))
     } else {
-        out.push("[Registry]   Installed")
+        out.push(tool.paint_bold("[Registry]".clone()))
+        out.push(tool.paint_dim("   Installed".clone()))
     }
     out.push("\n\n")
     if installed_view {
         let packages = state.packages.clone()
         packages.sort_by { a, b => std.text.cmp(a.name, b.name) }
         if packages.is_empty() {
-            out.push("  no packages installed\n")
+            out.push(tool.paint_dim("  no packages installed".clone()))
+            out.push("\n")
         } else {
             let end = std.num.min(packages.len(), scroll + visible)
             if scroll < packages.len() {
                 for i in scroll..end {
                     let pkg = packages[i].clone()
-                    let marker = if i == selected { "> " } else { "  " }
-                    let line = "${marker}${pkg.name}  ${tool.display_version(pkg.current)}  ${pkg.source}:${pkg.repo}"
-                    out.push(tool.truncate_text(line, cols))
+                    let marker = if i == selected { tool.paint_green("> ".clone()) } else { "  ".clone() }
+                    let head = "${pkg.name}  ${tool.display_version(pkg.current.clone())}"
+                    let budget = if cols > head.len() + 2 { cols - head.len() - 2 } else { 0 }
+                    out.push(marker)
+                    out.push(tool.paint_cyan(pkg.name.clone()))
+                    out.push(tool.paint_yellow("  ${tool.display_version(pkg.current.clone())}".clone()))
+                    out.push(tool.paint_dim(tool.truncate_text("  ${pkg.source}:${pkg.repo}", budget)))
                     out.push("\n")
                 }
             }
         }
     } else if entries.is_empty() {
-        out.push("  no registry packages\n")
+        out.push(tool.paint_dim("  no registry packages".clone()))
+        out.push("\n")
     } else {
         let end = std.num.min(entries.len(), scroll + visible)
         if scroll < entries.len() {
             for i in scroll..end {
                 let entry = entries[i].clone()
-                let marker = if i == selected { "> " } else { "  " }
-                let status = if tool.package_installed(state, entry.name) { " [installed]" } else { "" }
-                let version = if entry.version.is_empty() { "" } else { " @${tool.display_version(entry.version)}" }
-                let line = "${marker}${entry.name}${version}${status}  ${entry.source}:${entry.repo}"
-                if !entry.description.is_empty() && cols > line.len() + 3 {
-                    let remaining = cols - line.len() - 2
-                    line.push("  ")
-                    line.push(tool.truncate_text(entry.description, remaining))
+                let marker = if i == selected { tool.paint_green("> ".clone()) } else { "  ".clone() }
+                let installed = tool.package_installed(state, entry.name.clone())
+                let status_plain = if installed { " [installed]" } else { "" }
+                let version_plain = if entry.version.is_empty() { "" } else { " @${tool.display_version(entry.version.clone())}" }
+                let head_len = entry.name.len() + version_plain.len() + status_plain.len()
+                let budget = if cols > head_len + 2 { cols - head_len - 2 } else { 0 }
+                let tail = if entry.description.is_empty() {
+                    "  ${entry.source}:${entry.repo}".clone()
+                } else {
+                    "  ${entry.source}:${entry.repo}  ${entry.description}".clone()
                 }
-                out.push(tool.truncate_text(line, cols))
+                out.push(marker)
+                out.push(tool.paint_cyan(entry.name.clone()))
+                out.push(tool.paint_yellow(version_plain))
+                if installed {
+                    out.push(tool.paint_green(status_plain))
+                }
+                out.push(tool.paint_dim(tool.truncate_text(tail, budget)))
                 out.push("\n")
             }
         }
     }
     out.push("\n")
     if message.is_empty() {
-        out.push("Up/Down move  Enter install/update  u update all  r rollback  d remove  Tab view  q quit")
+        out.push(tool.paint_dim("Up/Down move  Enter install/update  u update all  r rollback  d remove  Tab view  q quit".clone()))
     } else {
-        out.push(message)
+        out.push(tool.paint_yellow(message))
     }
     out
 }

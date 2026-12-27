@@ -806,6 +806,12 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     if remote_changed {
         tool.install_from_repo(repo_dir.clone(), config.clone())
         std.sys.Stdio.write_out("Applied repository changes to local targets\n")?
+        if config.agents_md.len() > 0 {
+            std.sys.Stdio.write_out("  AGENTS.md -> ${std.text.join(config.agents_md.clone(), ", ")}\n")?
+        }
+        if config.skill_targets.len() > 0 {
+            std.sys.Stdio.write_out("  skills    -> ${std.text.join(config.skill_targets.clone(), ", ")}\n")?
+        }
     }
 
     tool.unify_targets(repo_dir.clone(), config.clone())
