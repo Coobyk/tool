@@ -141,8 +141,19 @@ fn repo_hashes(repo_dir: str) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
-fn git_command(repo_dir: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } {
+fn git_command(repo_dir: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Process, std.sys.Env } {
     let cmd = std.sys.command("git".clone())
+    if tool.gh_cli_token() is .Some(_) {
+        std.sys.arg(mut cmd, "-c".clone())
+        std.sys.arg(mut cmd, "credential.helper=".clone())
+        std.sys.arg(mut cmd, "-c".clone())
+        std.sys.arg(mut cmd, "credential.helper=!gh auth git-credential".clone())
+    } else if tool.github_token() is .Some(_) {
+        std.sys.arg(mut cmd, "-c".clone())
+        std.sys.arg(mut cmd, "credential.helper=".clone())
+        std.sys.arg(mut cmd, "-c".clone())
+        std.sys.arg(mut cmd, "credential.helper=!f() { echo username=x-access-token; echo \"password=$$GITHUB_TOKEN$$GH_TOKEN\"; }; f".clone())
+    }
     for arg in args {
         std.sys.arg(mut cmd, arg.clone())
     }
@@ -164,11 +175,11 @@ fn git_ok(output: std.sys.Output) -> bool {
     }
 }
 
-fn git_run(repo_dir: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+fn git_run(repo_dir: str, args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Env } {
     tool.git_ok(tool.git_command(repo_dir, args))
 }
 
-fn git_stdout(repo_dir: str, args: Vec<str>) -> str needs { std.sys.Process } {
+fn git_stdout(repo_dir: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } {
     let output = tool.git_command(repo_dir, args)
     if tool.git_ok(output) {
         output.stdout.trim().clone()
@@ -191,7 +202,7 @@ fn parse_version_number(tag: str) -> u64 {
     }
 }
 
-fn latest_version_tag(repo_dir: str) -> str needs { std.sys.Process } {
+fn latest_version_tag(repo_dir: str) -> str needs { std.sys.Process, std.sys.Env } {
     let raw = tool.git_stdout(repo_dir.clone(), ["tag".clone(), "--list".clone()])
     let best = 0
     let best_tag = ""
@@ -206,7 +217,7 @@ fn latest_version_tag(repo_dir: str) -> str needs { std.sys.Process } {
     best_tag
 }
 
-fn next_version_tag(repo_dir: str) -> str needs { std.sys.Process } {
+fn next_version_tag(repo_dir: str) -> str needs { std.sys.Process, std.sys.Env } {
     let current = tool.latest_version_tag(repo_dir.clone())
     let number = tool.parse_version_number(current) + 1
     "v${number}"
@@ -330,7 +341,7 @@ fn unify_targets(repo_dir: str, config: tool.AgentsConfig) needs { std.sys.Fs, s
     }
 }
 
-fn git_dirty(repo_dir: str) -> bool needs { std.sys.Process } {
+fn git_dirty(repo_dir: str) -> bool needs { std.sys.Process, std.sys.Env } {
     let raw = tool.git_stdout(repo_dir.clone(), ["status".clone(), "--porcelain".clone()])
     raw.len() > 0
 }
@@ -342,7 +353,7 @@ fn append_changelog(repo_dir: str, version: str, message: str) needs { std.sys.F
     std.sys.write_text(path.clone(), "${existing}${separator}- ${version}: ${message}\n") catch { _ => () }
 }
 
-fn commit_and_release(repo_dir: str, message: str) -> str needs { std.sys.Process, std.sys.Fs } {
+fn commit_and_release(repo_dir: str, message: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let next = tool.next_version_tag(repo_dir.clone())
     if message.len() > 0 {
         tool.append_changelog(repo_dir.clone(), next.clone(), message.clone())
@@ -855,7 +866,7 @@ fails { std.sys.IoError } {
 }
 
 fn agents_versions(paths: tool.Paths) -> u8
-needs { std.sys.Fs, std.sys.Stdio, std.sys.Process }
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env }
 fails { std.sys.IoError } {
     let state = match tool.load_agents_state(paths.clone()) {
         Option.Some(value) => value,
