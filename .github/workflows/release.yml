@@ -58,7 +58,14 @@ jobs:
           $ErrorActionPreference = "Stop"
           $zip = Join-Path $env:RUNNER_TEMP "blood-win.zip"
           $dir = Join-Path $env:RUNNER_TEMP "blood-win"
+          $sums = Join-Path $env:RUNNER_TEMP "SHA256SUMS.txt"
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.22/SHA256SUMS.txt" -OutFile $sums -UseBasicParsing
+          $line = Get-Content $sums | Where-Object { $_ -match "blood-0\.0\.22-windows-x86_64\.zip$" } | Select-Object -First 1
+          if (-not $line) { throw "Could not find checksum for the Blood Windows archive" }
+          $expected = ($line -split "\s+")[0].ToLower()
           Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-windows-x86_64.zip" -OutFile $zip -UseBasicParsing
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) { throw "Blood toolchain checksum mismatch" }
           Expand-Archive -Path $zip -DestinationPath $dir -Force
           Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $dir "bin")
       - name: Ensure LLVM
