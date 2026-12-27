@@ -527,7 +527,10 @@ pub fn choose_asset(
             if ascii_contains(lower.clone(), "linux") || ascii_contains(lower.clone(), "windows") ||
                 ascii_contains(lower.clone(), "macos") || ascii_contains(lower.clone(), "darwin") ||
                 ascii_contains(lower.clone(), "osx") || ascii_contains(lower.clone(), "win64") ||
-                ascii_contains(lower.clone(), "win32") || ascii_contains(lower.clone(), "android") {
+                ascii_contains(lower.clone(), "win32") || ascii_contains(lower.clone(), "android") ||
+                lower.ends_with(".exe") || lower.ends_with(".msi") || lower.ends_with(".dmg") ||
+                lower.ends_with(".pkg") || lower.ends_with(".deb") || lower.ends_with(".rpm") ||
+                lower.ends_with(".appimage") {
                 any_os_tagged = true
             }
         }
