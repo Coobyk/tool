@@ -78,6 +78,12 @@ pub struct RegistryEntry {
     @std.Json(default)
     pub asset_macos: str
     @std.Json(default)
+    pub asset_linux_blake3: str
+    @std.Json(default)
+    pub asset_windows_blake3: str
+    @std.Json(default)
+    pub asset_macos_blake3: str
+    @std.Json(default)
     pub aliases: Vec<str>
 }
 
@@ -230,6 +236,62 @@ pub fn registry_asset_hint(entry: tool.RegistryEntry, platform: tool.Platform) -
     } else {
         .Some(hint)
     }
+}
+
+pub fn registry_asset_digest(entry: tool.RegistryEntry, platform: tool.Platform) -> str {
+    if platform.os == "linux" {
+        entry.asset_linux_blake3.clone()
+    } else if platform.os == "windows" {
+        entry.asset_windows_blake3.clone()
+    } else if platform.os == "macos" {
+        entry.asset_macos_blake3.clone()
+    } else {
+        "".clone()
+    }
+}
+
+fn hex_char(value: u8) -> u8 {
+    if value < 10 {
+        48 + value
+    } else {
+        87 + value
+    }
+}
+
+pub fn blake3_hex(data: [u8]) -> str {
+    let digest = std.hash.blake3(data)
+    let out = std.text.with_capacity(64)
+    for i in 0..32 {
+        let byte = digest[i]
+        std.text.push_byte(mut out, tool.hex_char(byte / 16))
+        std.text.push_byte(mut out, tool.hex_char(byte % 16))
+    }
+    out
+}
+
+/// Verifies a downloaded release asset against the digest pinned in the registry.
+/// Older registry entries without a pinned digest are allowed for now; once a
+/// digest exists, mismatches are rejected.
+pub fn verify_asset_digest(
+    entry: tool.RegistryEntry,
+    platform: tool.Platform,
+    release_tag: str,
+    asset_name: str,
+    data: [u8],
+) -> bool {
+    if !entry.version.is_empty() && entry.version != release_tag {
+        return true
+    }
+    let expected = tool.registry_asset_digest(entry.clone(), platform.clone())
+    if expected.is_empty() {
+        return true
+    }
+    if tool.registry_asset_hint(entry, platform) is .Some(value) {
+        if !std.text.lower(asset_name.clone()).contains(std.text.lower(value)) {
+            return false
+        }
+    }
+    tool.blake3_hex(data) == expected
 }
 
 pub fn is_desktop_entry(entry: tool.RegistryEntry) -> bool {
@@ -499,7 +561,7 @@ test "version comparison" {
 
 test "registry lookup and bare names" {
     let packages: Vec<tool.RegistryEntry> = []
-    packages.push(tool.RegistryEntry { id: "01966f4c-6d7b-7d31-9d02-6c3f0e5b8a11".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "".clone(), version: "".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), aliases: Vec.new<str>() })
+    packages.push(tool.RegistryEntry { id: "01966f4c-6d7b-7d31-9d02-6c3f0e5b8a11".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "".clone(), version: "".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), asset_linux_blake3: "".clone(), asset_windows_blake3: "".clone(), asset_macos_blake3: "".clone(), aliases: Vec.new<str>() })
     let registry = tool.Registry { schema: 1, packages: packages }
     let found = tool.registry_lookup(registry, "BTREE")
     assert found is .Some(entry) && entry.repo == "Coobyk/btree"
@@ -556,4 +618,43 @@ test "legacy state without source defaults to empty" {
     let text = r#"{"packages":[{"name":"btree","repo":"Coobyk/btree","current":"v1","versions":["v1"],"binary":"btree"}]}"#
     let back = std.json.decode<tool.State>(text)?
     assert back.packages[0].source.is_empty()
+}
+
+test "blake3 hex encoding" {
+    let empty: Vec<u8> = []
+    assert tool.blake3_hex(empty) == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+    let abc: Vec<u8> = []
+    abc.push_byte(97)
+    abc.push_byte(98)
+    abc.push_byte(99)
+    assert tool.blake3_hex(abc) == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+}
+
+test "registry digests verify downloaded assets" {
+    let data: Vec<u8> = []
+    data.push_byte(97)
+    data.push_byte(98)
+    data.push_byte(99)
+    let digest = tool.blake3_hex(data)
+    let entry = tool.RegistryEntry {
+        id: "1",
+        name: "app",
+        source: "github",
+        repo: "o/app",
+        description: "",
+        version: "v1",
+        kind: "",
+        executable: "",
+        asset_linux: "linux-x86_64.tar.gz",
+        asset_windows: "",
+        asset_macos: "",
+        asset_linux_blake3: digest.clone(),
+        asset_windows_blake3: "",
+        asset_macos_blake3: "",
+        aliases: Vec.new<str>(),
+    }
+    let platform = tool.Platform { os: "linux".clone(), arch: "x86_64".clone() }
+    assert tool.verify_asset_digest(entry.clone(), platform.clone(), "v1".clone(), "app-linux-x86_64.tar.gz".clone(), data)
+    assert !tool.verify_asset_digest(entry.clone(), platform.clone(), "v1".clone(), "app-linux-x86_64.tar.gz".clone(), [100])
+    assert tool.verify_asset_digest(entry, platform, "v0.9".clone(), "app-linux-x86_64.tar.gz".clone(), [100])
 }

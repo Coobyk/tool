@@ -544,6 +544,9 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let choice = tool.choose_asset(release.assets.clone(), chosen_asset_hint, platform)?
     let asset = if choice.selected is .Some(selected) { selected.clone() } else { tool.prompt_asset(choice.candidates)? }
     let asset_data = tool.download_asset(asset.url.clone(), target.source.clone())?
+    if entry is .Some(value) && !tool.verify_asset_digest(value.clone(), platform.clone(), release.tag.clone(), asset.name.clone(), asset_data) {
+        fail tool.ToolError.Message { text: "checksum mismatch for '${asset.name}' from ${target.project}; refusing to install" }
+    }
     let binary = if desktop {
         let executable_name = if entry is .Some(value) && !value.executable.is_empty() {
             value.executable.clone()
@@ -642,8 +645,9 @@ needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.json.Bad } {
     let registry = tool.fetch_registry()?
     let pinned: Option<str> = .None
-    let target = if tool.registry_lookup(registry, "tool".clone()) is .Some(entry) {
-        pinned = tool.registry_pin(entry)
+    let entry_opt = tool.registry_lookup(registry, "tool".clone())
+    let target = if entry_opt is .Some(entry) {
+        pinned = tool.registry_pin(entry.clone())
         tool.Target { source: entry.source.clone(), project: entry.repo.clone() }
     } else {
         tool.Target { source: "github".clone(), project: "Coobyk/tool".clone() }
@@ -656,6 +660,9 @@ fails { tool.ToolError, std.sys.IoError, std.json.Bad } {
     let choice = tool.choose_asset(release.assets.clone(), .None, platform)?
     let asset = if choice.selected is .Some(selected) { selected.clone() } else { tool.prompt_asset(choice.candidates)? }
     let data = tool.download_asset(asset.url.clone(), target.source.clone())?
+    if entry_opt is .Some(value) && !tool.verify_asset_digest(value.clone(), platform.clone(), release.tag.clone(), asset.name.clone(), data) {
+        fail tool.ToolError.Message { text: "checksum mismatch for '${asset.name}' from ${target.project}; refusing to update" }
+    }
     let selected = tool.extract_binary(asset.name.clone(), move data, "tool".clone())?
     let current = std.sys.Process.self_path()?
     tool.replace_executable(current, selected.data)?
@@ -706,6 +713,7 @@ struct UpdatePlan {
     token: Option<str>,
     desktop: bool,
     executable: str,
+    blake3: str,
 }
 
 struct UpdateDone {
@@ -718,6 +726,17 @@ struct UpdateDone {
 fn run_update_plan(plan: tool.UpdatePlan) -> tool.UpdateDone needs { std.sys.Fs, http.Client } {
     try {
         let data = tool.download_asset_with(plan.asset_url.clone(), plan.source.clone(), plan.token.clone())?
+        if plan.blake3.len() > 0 {
+            let actual = tool.blake3_hex(data)
+            if actual != plan.blake3 {
+                return tool.UpdateDone {
+                    index: plan.index,
+                    ok: false,
+                    binary: "".clone(),
+                    error: "checksum mismatch; refusing to install".clone(),
+                }
+            }
+        }
         let binary = if plan.desktop {
             tool.install_desktop_bundle(
                 plan.paths.clone(),
@@ -823,6 +842,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
             let asset = if choice.selected is .Some(selected) { selected.clone() } else { tool.prompt_asset(choice.candidates)? }
             let desktop = if job.entry is .Some(e) { tool.is_desktop_entry(e.clone()) } else { false }
             let executable = if job.entry is .Some(e) && !e.executable.is_empty() { e.executable.clone() } else { job.name.clone() }
+            let expected_digest = if job.entry is .Some(e) { tool.registry_asset_digest(e.clone(), platform.clone()) } else { "".clone() }
             plans.push(tool.UpdatePlan {
                 index: plans.len(),
                 job: i,
@@ -835,6 +855,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
                 token: tool.download_token_for(job.target.source.clone()),
                 desktop: desktop,
                 executable: executable,
+                blake3: expected_digest,
             })
         }
         let done = std.tasks.par_map(plans.view_of(), { plan => tool.run_update_plan(plan) })
@@ -1600,8 +1621,8 @@ test "replacing a package keeps other packages" {
 
 test "registry matching filters and sorts entries" {
     let packages: Vec<tool.RegistryEntry> = []
-    packages.push(tool.RegistryEntry { id: "2".clone(), name: "spectra".clone(), source: "github".clone(), repo: "Coobyk/spectra".clone(), description: "terminal color helper".clone(), version: "v9.9.9".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), aliases: Vec.new<str>() })
-    packages.push(tool.RegistryEntry { id: "1".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "disk usage".clone(), version: "".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), aliases: Vec.new<str>() })
+    packages.push(tool.RegistryEntry { id: "2".clone(), name: "spectra".clone(), source: "github".clone(), repo: "Coobyk/spectra".clone(), description: "terminal color helper".clone(), version: "v9.9.9".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), asset_linux_blake3: "".clone(), asset_windows_blake3: "".clone(), asset_macos_blake3: "".clone(), aliases: Vec.new<str>() })
+    packages.push(tool.RegistryEntry { id: "1".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "disk usage".clone(), version: "".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), asset_linux_blake3: "".clone(), asset_windows_blake3: "".clone(), asset_macos_blake3: "".clone(), aliases: Vec.new<str>() })
     let registry = tool.Registry { schema: 1, packages: packages }
     let all = tool.registry_matches(registry.clone(), "".clone())
     assert all.len() == 2
@@ -1614,7 +1635,7 @@ test "registry matching filters and sorts entries" {
 
 test "registry pins match the installed source and repo" {
     let packages: Vec<tool.RegistryEntry> = []
-    packages.push(tool.RegistryEntry { id: "1".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "disk usage".clone(), version: "v0.2.1".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), aliases: Vec.new<str>() })
+    packages.push(tool.RegistryEntry { id: "1".clone(), name: "btree".clone(), source: "github".clone(), repo: "Coobyk/btree".clone(), description: "disk usage".clone(), version: "v0.2.1".clone(), kind: "".clone(), executable: "".clone(), asset_linux: "".clone(), asset_windows: "".clone(), asset_macos: "".clone(), asset_linux_blake3: "".clone(), asset_windows_blake3: "".clone(), asset_macos_blake3: "".clone(), aliases: Vec.new<str>() })
     let registry = tool.Registry { schema: 1, packages: packages }
     let pkg = tool.PackageState { name: "btree", repo: "Coobyk/btree", source: "github".clone(), current: "v0.2.0", versions: ["v0.2.0"], binary: "btree", kind: "".clone(), description: "".clone(), aliases: Vec.new<str>() }
     assert tool.registry_pin_for(registry.clone(), pkg.clone()) is .Some(pin) && pin == "v0.2.1"
@@ -1648,6 +1669,9 @@ test "desktop windows asset hint selects the portable build" {
         asset_linux: "",
         asset_windows: "windows-x86_64-portable",
         asset_macos: "",
+        asset_linux_blake3: "",
+        asset_windows_blake3: "",
+        asset_macos_blake3: "",
         aliases: Vec.new<str>(),
     }
     let platform = tool.Platform { os: "windows".clone(), arch: "x86_64".clone() }

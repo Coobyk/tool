@@ -3,28 +3,32 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#000000" />
+    <meta name="theme-color" content="#09090b" />
     <meta
       name="description"
-      content="Submit a repository to the tool registry. Automated agent checks verify provenance and source safety before the package is added."
+      content="Browse and submit packages for the tool registry. Automated agents verify provenance and review source before pinning a release."
     />
-    <title>tool — submit a package</title>
+    <title>tool — registry</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
     <style>
       :root {
         color-scheme: dark;
-        --bg: #000;
+        --bg: #09090b;
+        --bg-soft: #0e0e11;
+        --panel: #111115;
         --fg: #fafafa;
-        --mute: #a1a1a1;
-        --dim: #6b6b6b;
-        --line: #1e1e1e;
-        --panel: #0a0a0a;
+        --mute: #a1a1aa;
+        --dim: #6b6b76;
+        --line: #232329;
+        --line-bright: #3f3f46;
+        --accent: #a3e635;
+        --danger: #f87171;
       }
 
       * {
@@ -44,6 +48,11 @@
         font-size: 16px;
         line-height: 1.55;
         -webkit-font-smoothing: antialiased;
+        background-image:
+          linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+          linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+        background-size: 64px 64px;
+        background-position: center top;
       }
 
       code,
@@ -57,42 +66,51 @@
         text-decoration: none;
       }
 
-      a:hover {
-        text-decoration: underline;
-        text-underline-offset: 0.25em;
-      }
-
       .shell {
         width: min(1120px, calc(100% - 48px));
         margin: 0 auto;
       }
 
-      header {
+      /* ---------- header ---------- */
+      .topbar {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        border-bottom: 1px solid var(--line);
+        background: rgba(9, 9, 11, 0.88);
+        backdrop-filter: blur(12px);
+      }
+
+      .topbar-inner {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 20px 0;
-        border-bottom: 1px solid var(--line);
+        height: 56px;
       }
 
       .brand {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 8px;
         font-family: "Geist Mono", ui-monospace, monospace;
-        font-size: 0.9rem;
-        font-weight: 500;
+        font-size: 0.95rem;
+        font-weight: 600;
         letter-spacing: -0.02em;
       }
 
       .brand span {
         color: var(--dim);
+        font-weight: 400;
+        font-size: 0.78rem;
       }
 
       nav {
         display: flex;
+        align-items: center;
         gap: 24px;
         font-family: "Geist Mono", ui-monospace, monospace;
-        font-size: 0.78rem;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
+        font-size: 0.75rem;
+        letter-spacing: 0.04em;
       }
 
       nav a {
@@ -103,40 +121,226 @@
         color: var(--fg);
       }
 
-      main {
-        padding: 72px 0 0;
+      nav a.cta {
+        padding: 6px 12px;
+        border: 1px solid var(--line-bright);
+        color: var(--fg);
+      }
+
+      nav a.cta:hover {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+
+      /* ---------- hero ---------- */
+      .hero {
+        padding: 76px 0 48px;
       }
 
       .eyebrow {
-        margin: 0 0 20px;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        margin: 0 0 22px;
         color: var(--dim);
         font-family: "Geist Mono", ui-monospace, monospace;
-        font-size: 0.72rem;
-        letter-spacing: 0.16em;
+        font-size: 0.7rem;
+        letter-spacing: 0.14em;
         text-transform: uppercase;
+      }
+
+      .eyebrow::before {
+        content: "";
+        width: 6px;
+        height: 6px;
+        background: var(--accent);
       }
 
       h1 {
         margin: 0;
-        font-size: clamp(3rem, 9vw, 6.2rem);
-        font-weight: 500;
-        line-height: 0.94;
+        font-size: clamp(2.6rem, 6.4vw, 4.6rem);
+        font-weight: 600;
+        line-height: 1;
         letter-spacing: -0.055em;
       }
 
       .lede {
-        max-width: 62ch;
-        margin: 28px 0 0;
+        max-width: 60ch;
+        margin: 22px 0 0;
         color: var(--mute);
-        font-size: clamp(1rem, 1.8vw, 1.075rem);
+        font-size: 1rem;
       }
 
+      /* ---------- section furniture ---------- */
+      section.block {
+        margin-top: 64px;
+      }
+
+      .section-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 24px;
+        margin-bottom: 20px;
+        padding-bottom: 14px;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .section-head h2 {
+        margin: 0;
+        font-family: "Geist Mono", ui-monospace, monospace;
+        font-size: 0.72rem;
+        font-weight: 500;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--mute);
+      }
+
+      .section-head span {
+        color: var(--dim);
+        font-family: "Geist Mono", ui-monospace, monospace;
+        font-size: 0.68rem;
+      }
+
+      /* ---------- package list ---------- */
+      .registry-tools {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        margin-bottom: 16px;
+      }
+
+      .search {
+        flex: 1 1 auto;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        border: 1px solid var(--line);
+        background: var(--bg-soft);
+        padding: 0 14px;
+      }
+
+      .search span {
+        color: var(--dim);
+        font-family: "Geist Mono", ui-monospace, monospace;
+        font-size: 0.78rem;
+      }
+
+      .search input {
+        flex: 1 1 auto;
+        min-width: 0;
+        padding: 12px 0;
+        border: 0;
+        outline: none;
+        background: transparent;
+        color: var(--fg);
+        font: inherit;
+        font-size: 0.9rem;
+      }
+
+      .search input::placeholder {
+        color: var(--dim);
+      }
+
+      .search:focus-within {
+        border-color: var(--line-bright);
+      }
+
+      .registry-tools .total {
+        flex: 0 0 auto;
+        color: var(--dim);
+        font-family: "Geist Mono", ui-monospace, monospace;
+        font-size: 0.72rem;
+      }
+
+      .packages {
+        border-top: 1px solid var(--line);
+        border-left: 1px solid var(--line);
+      }
+
+      .pkg {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 16px;
+        align-items: start;
+        padding: 18px 20px;
+        border-right: 1px solid var(--line);
+        border-bottom: 1px solid var(--line);
+        transition: background 0.12s ease;
+      }
+
+      .pkg:hover {
+        background: var(--bg-soft);
+      }
+
+      .pkg-top {
+        display: flex;
+        align-items: baseline;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+
+      .pkg-name {
+        font-size: 1rem;
+        font-weight: 500;
+        letter-spacing: -0.01em;
+      }
+
+      .pkg-version {
+        color: var(--dim);
+        font-family: "Geist Mono", ui-monospace, monospace;
+        font-size: 0.72rem;
+      }
+
+      .pkg-repo {
+        color: var(--dim);
+        font-family: "Geist Mono", ui-monospace, monospace;
+        font-size: 0.7rem;
+      }
+
+      .pkg-repo:hover {
+        color: var(--accent);
+      }
+
+      .pkg-desc {
+        margin: 5px 0 0;
+        color: var(--mute);
+        font-size: 0.85rem;
+      }
+
+      .pkg-install {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 10px;
+        border: 1px solid var(--line);
+        color: var(--mute);
+        font-family: "Geist Mono", ui-monospace, monospace;
+        font-size: 0.7rem;
+        cursor: pointer;
+        background: transparent;
+      }
+
+      .pkg-install:hover {
+        border-color: var(--fg);
+        color: var(--fg);
+      }
+
+      .empty {
+        padding: 28px 20px;
+        border-right: 1px solid var(--line);
+        border-bottom: 1px solid var(--line);
+        color: var(--dim);
+        font-family: "Geist Mono", ui-monospace, monospace;
+        font-size: 0.76rem;
+      }
+
+      /* ---------- submit ---------- */
       .layout {
         display: grid;
-        grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-        gap: 0;
-        margin-top: 56px;
+        grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
         border: 1px solid var(--line);
+        background: var(--panel);
       }
 
       .layout > * {
@@ -145,17 +349,14 @@
 
       .layout > * + * {
         border-left: 1px solid var(--line);
-      }
-
-      form {
-        background: var(--panel);
+        background: var(--bg-soft);
       }
 
       .field + .field,
       .row + .field,
       .field + .row,
       .row + .row {
-        margin-top: 20px;
+        margin-top: 18px;
       }
 
       .row {
@@ -166,11 +367,11 @@
 
       label {
         display: block;
-        margin: 0 0 8px;
+        margin: 0 0 7px;
         color: var(--dim);
         font-family: "Geist Mono", ui-monospace, monospace;
-        font-size: 0.68rem;
-        letter-spacing: 0.14em;
+        font-size: 0.66rem;
+        letter-spacing: 0.12em;
         text-transform: uppercase;
       }
 
@@ -183,7 +384,8 @@
         background: var(--bg);
         color: var(--fg);
         font: inherit;
-        font-size: 0.92rem;
+        font-size: 0.9rem;
+        outline: none;
       }
 
       input::placeholder {
@@ -192,58 +394,56 @@
 
       input:focus,
       select:focus {
-        outline: 1px solid var(--fg);
-        outline-offset: 0;
+        border-color: var(--line-bright);
       }
 
-      button {
-        margin-top: 26px;
+      button.submit {
+        margin-top: 24px;
         padding: 10px 16px;
-        border: 1px solid var(--fg);
-        border-radius: 0;
-        background: var(--fg);
-        color: var(--bg);
+        border: 1px solid var(--accent);
+        background: transparent;
+        color: var(--accent);
         font-family: "Geist Mono", ui-monospace, monospace;
         font-size: 0.72rem;
-        letter-spacing: 0.12em;
+        letter-spacing: 0.08em;
         text-transform: uppercase;
         cursor: pointer;
       }
 
-      button:hover {
-        background: transparent;
-        color: var(--fg);
+      button.submit:hover {
+        background: var(--accent);
+        color: var(--bg);
       }
 
-      button:disabled {
+      button.submit:disabled {
         cursor: progress;
         opacity: 0.5;
       }
 
       .status {
-        margin: 18px 0 0;
+        margin: 16px 0 0;
         min-height: 1.4em;
         color: var(--mute);
         font-family: "Geist Mono", ui-monospace, monospace;
-        font-size: 0.78rem;
+        font-size: 0.74rem;
         white-space: pre-wrap;
       }
 
       .status.error {
-        color: #f87171;
+        color: var(--danger);
       }
 
       .status.ok {
-        color: #4ade80;
+        color: var(--accent);
       }
 
       .flow h2 {
-        margin: 0 0 18px;
+        margin: 0 0 16px;
         color: var(--dim);
         font-family: "Geist Mono", ui-monospace, monospace;
-        font-size: 0.72rem;
+        font-size: 0.7rem;
         font-weight: 500;
-        letter-spacing: 0.16em;
+        letter-spacing: 0.14em;
         text-transform: uppercase;
       }
 
@@ -256,36 +456,46 @@
 
       .flow li {
         position: relative;
-        padding: 16px 0 16px 44px;
+        padding: 14px 0 14px 40px;
         border-top: 1px solid var(--line);
         color: var(--mute);
-        font-size: 0.88rem;
+        font-size: 0.84rem;
         counter-increment: step;
       }
 
       .flow li::before {
         content: "0" counter(step);
         position: absolute;
-        top: 16px;
+        top: 14px;
         left: 0;
         color: var(--dim);
         font-family: "Geist Mono", ui-monospace, monospace;
-        font-size: 0.72rem;
+        font-size: 0.68rem;
         letter-spacing: 0.08em;
       }
 
       footer {
-        margin-top: 96px;
-        padding: 24px 0 48px;
+        margin-top: 88px;
         border-top: 1px solid var(--line);
-        color: var(--dim);
-        font-family: "Geist Mono", ui-monospace, monospace;
-        font-size: 0.72rem;
-        letter-spacing: 0.02em;
       }
 
-      footer a {
+      .footer-inner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 24px;
+        padding: 24px 0 44px;
+        color: var(--dim);
+        font-family: "Geist Mono", ui-monospace, monospace;
+        font-size: 0.7rem;
+      }
+
+      .footer-inner a {
         color: var(--mute);
+      }
+
+      .footer-inner a:hover {
+        color: var(--fg);
       }
 
       @media (max-width: 860px) {
@@ -297,91 +507,248 @@
           border-left: 0;
           border-top: 1px solid var(--line);
         }
+
+        .pkg {
+          grid-template-columns: 1fr;
+        }
+
+        .footer-inner {
+          flex-direction: column;
+          align-items: flex-start;
+        }
       }
 
       @media (max-width: 560px) {
         .row {
           grid-template-columns: 1fr;
         }
+
+        .shell {
+          width: calc(100% - 32px);
+        }
       }
     </style>
   </head>
   <body>
-    <div class="shell">
-      <header>
-        <a class="brand" href="/">tool <span>/ coobyk</span></a>
+    <header class="topbar">
+      <div class="shell topbar-inner">
+        <a class="brand" href="/">tool <span>by coobyk</span></a>
         <nav>
           <a href="/">Home</a>
-          <a href="https://github.com/Coobyk/registry">Registry ↗</a>
+          <a href="https://github.com/Coobyk/registry">GitHub ↗</a>
+          <a class="cta" href="#submit">Submit</a>
         </nav>
-      </header>
+      </div>
+    </header>
 
+    <div class="shell">
       <main>
-        <p class="eyebrow">registry submission</p>
-        <h1>Submit your project.</h1>
-        <p class="lede">
-          Point us at a public repository. Agents check the latest release's provenance and review
-          its source, then the package is added to the registry automatically — no pull request
-          needed.
-        </p>
+        <section class="hero">
+          <p class="eyebrow">the registry</p>
+          <h1>Verified packages.</h1>
+          <p class="lede">
+            Every entry is built by a reviewed CI workflow on a trusted runner, hashed and pinned
+            with per-platform digests, and re-checked before install.
+          </p>
+        </section>
 
-        <div class="layout">
-          <form id="submit-form" novalidate>
-            <div class="field">
-              <label for="repo">Repository</label>
-              <input
-                id="repo"
-                name="repo"
-                placeholder="owner/repo or https://github.com/owner/repo"
-                autocomplete="off"
-                required
-              />
-            </div>
-            <div class="row">
-              <div class="field">
-                <label for="name">Package name (optional)</label>
-                <input id="name" name="name" placeholder="defaults to repo name" autocomplete="off" />
-              </div>
-              <div class="field">
-                <label for="submitter">Your handle (optional)</label>
-                <input id="submitter" name="submitter" placeholder="@you" autocomplete="off" />
-              </div>
-            </div>
-            <div class="field">
-              <label for="kind">Kind</label>
-              <select id="kind" name="kind">
-                <option value="">command-line</option>
-                <option value="desktop">desktop app</option>
-              </select>
-            </div>
-            <button id="submit-button" type="submit">Submit for verification</button>
-            <p class="status" id="status" role="status" aria-live="polite"></p>
-          </form>
-
-          <div class="flow">
-            <h2>What happens next</h2>
-            <ol>
-              <li>The latest release tag and assets are resolved from the repository.</li>
-              <li>
-                Provenance is verified: the release must come from a successful workflow run on
-                trusted runners.
-              </li>
-              <li>An automated agent reviews the source and flags anything suspicious.</li>
-              <li>On approval, the package is added to the registry with a server-assigned ID.</li>
-            </ol>
+        <section class="block" id="packages">
+          <div class="section-head">
+            <h2>Packages</h2>
+            <span id="package-count">loading…</span>
           </div>
-        </div>
+          <div class="registry-tools">
+            <label class="search">
+              <span>$</span>
+              <input
+                id="package-search"
+                type="search"
+                placeholder="search packages, repos, descriptions"
+                autocomplete="off"
+                aria-label="Search packages"
+              />
+            </label>
+            <span class="total" id="package-total"></span>
+          </div>
+          <div class="packages" id="package-list">
+            <div class="empty">Loading registry…</div>
+          </div>
+        </section>
+
+        <section class="block" id="submit">
+          <div class="section-head">
+            <h2>Submit a repository</h2>
+            <span>agents verify, no pull request</span>
+          </div>
+
+          <div class="layout">
+            <form id="submit-form" novalidate>
+              <div class="field">
+                <label for="repo">Repository</label>
+                <input
+                  id="repo"
+                  name="repo"
+                  placeholder="owner/repo or https://github.com/owner/repo"
+                  autocomplete="off"
+                  required
+                />
+              </div>
+              <div class="row">
+                <div class="field">
+                  <label for="name">Package name (optional)</label>
+                  <input
+                    id="name"
+                    name="name"
+                    placeholder="defaults to repository name"
+                    autocomplete="off"
+                  />
+                </div>
+                <div class="field">
+                  <label for="submitter">Your GitHub handle</label>
+                  <input
+                    id="submitter"
+                    name="submitter"
+                    placeholder="you"
+                    autocomplete="off"
+                    required
+                  />
+                </div>
+              </div>
+              <div class="field">
+                <label for="kind">Kind</label>
+                <select id="kind" name="kind">
+                  <option value="">command-line</option>
+                  <option value="desktop">desktop app</option>
+                </select>
+              </div>
+              <button id="submit-button" class="submit" type="submit">Submit for verification</button>
+              <p class="status" id="status" role="status" aria-live="polite"></p>
+            </form>
+
+            <div class="flow">
+              <h2>What happens next</h2>
+              <ol>
+                <li>The latest release and its assets are resolved.</li>
+                <li>
+                  Provenance is checked: the release must come from a successful workflow on a
+                  trusted runner.
+                </li>
+                <li>The workflow and source diff are reviewed by independent AI passes.</li>
+                <li>
+                  The assets are hashed, the package is pinned in <code>registry.json</code>, and
+                  the commit is pushed automatically.
+                </li>
+              </ol>
+            </div>
+          </div>
+        </section>
       </main>
 
       <footer>
-        Registry: <a href="https://github.com/Coobyk/registry">github.com/Coobyk/registry</a> ·
-        <a href="https://raw.githubusercontent.com/Coobyk/registry/main/registry.json">registry.json</a>
+        <div class="footer-inner">
+          <span>
+            <a href="https://github.com/Coobyk/registry">github.com/Coobyk/registry</a> ·
+            <a href="https://raw.githubusercontent.com/Coobyk/registry/main/registry.json"
+              >registry.json</a
+            >
+          </span>
+          <span>tool — written in Blood</span>
+        </div>
       </footer>
     </div>
 
     <script>
+      const list = document.getElementById('package-list');
+      const search = document.getElementById('package-search');
+      const countEl = document.getElementById('package-count');
+      const totalEl = document.getElementById('package-total');
+
+      let packages = [];
+
+      function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+      }
+
+      function render() {
+        const query = search.value.trim().toLowerCase();
+        const visible = query
+          ? packages.filter((pkg) =>
+              [pkg.name, pkg.repo, pkg.description || '', pkg.version || '']
+                .join(' ')
+                .toLowerCase()
+                .includes(query),
+            )
+          : packages;
+        list.textContent = '';
+        totalEl.textContent = `${visible.length} / ${packages.length}`;
+        if (!visible.length) {
+          list.appendChild(el('div', 'empty', query ? 'No package matches that search.' : 'No packages yet.'));
+          return;
+        }
+        for (const pkg of visible) {
+          const row = el('div', 'pkg');
+          const info = el('div', 'pkg-info');
+          const top = el('div', 'pkg-top');
+          top.appendChild(el('span', 'pkg-name', pkg.name));
+          if (pkg.version) top.appendChild(el('span', 'pkg-version', pkg.version));
+          if (pkg.repo) {
+            const repo = el('a', 'pkg-repo', pkg.repo);
+            repo.href = `https://github.com/${pkg.repo}`;
+            repo.target = '_blank';
+            repo.rel = 'noopener';
+            repo.textContent = pkg.repo + ' ↗';
+            top.appendChild(repo);
+          }
+          info.appendChild(top);
+          if (pkg.description) info.appendChild(el('p', 'pkg-desc', pkg.description));
+          row.appendChild(info);
+
+          const install = el('button', 'pkg-install', `tool install ${pkg.name}`);
+          install.type = 'button';
+          install.addEventListener('click', async () => {
+            try {
+              await navigator.clipboard.writeText(`tool install ${pkg.name}`);
+              install.textContent = 'copied';
+              setTimeout(() => (install.textContent = `tool install ${pkg.name}`), 1200);
+            } catch {
+              install.textContent = 'copy failed';
+            }
+          });
+          row.appendChild(install);
+          list.appendChild(row);
+        }
+      }
+
+      async function loadRegistry() {
+        try {
+          const response = await fetch('/github/repos/Coobyk/registry/contents/registry.json', {
+            headers: { Accept: 'application/vnd.github.raw' },
+          });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const data = await response.json();
+          packages = (data.packages || []).slice().sort((a, b) => a.name.localeCompare(b.name));
+          countEl.textContent = `${packages.length} pinned`;
+          render();
+        } catch (error) {
+          countEl.textContent = 'unavailable';
+          list.textContent = '';
+          const note = el(
+            'div',
+            'empty',
+            `Could not load the live registry (${error.message}). View it on GitHub instead.`,
+          );
+          list.appendChild(note);
+        }
+      }
+
+      search.addEventListener('input', render);
+      loadRegistry();
+
       const form = document.getElementById('submit-form');
-      const button = document.getElementById('submit-button');
+      const submitButton = document.getElementById('submit-button');
       const status = document.getElementById('status');
 
       form.addEventListener('submit', async (event) => {
@@ -401,8 +768,13 @@
           status.textContent = 'Enter a repository like owner/repo or a GitHub URL.';
           return;
         }
+        if (!payload.submitter) {
+          status.className = 'status error';
+          status.textContent = 'Enter your GitHub handle so ownership can be verified.';
+          return;
+        }
 
-        button.disabled = true;
+        submitButton.disabled = true;
         status.textContent = 'Queueing submission…';
 
         try {
@@ -419,12 +791,12 @@
           }
           status.className = 'status ok';
           status.textContent =
-            'Queued. The verification workflow is running; check the registry actions page for the result.';
+            'Queued. The verification workflow is running; the package appears below once it is pinned.';
         } catch (error) {
           status.className = 'status error';
           status.textContent = 'Submission failed: ' + error;
         } finally {
-          button.disabled = false;
+          submitButton.disabled = false;
         }
       });
     </script>

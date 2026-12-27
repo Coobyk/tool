@@ -96,7 +96,10 @@ Bare package names first check the public registry at
 `https://raw.githubusercontent.com/Coobyk/registry/main/registry.json`, then use
 the configured default source and username. Registry entries pin a reviewed
 release tag, which `tool install` and `tool update` use automatically; pass
-`--version` to explicitly install another release. Registry entries can also
+`--version` to explicitly install another release. Entries also pin a blake3
+digest for each platform asset; downloads whose digest does not match the
+pinned value are rejected before anything is extracted or installed. Registry
+entries can also
 declare optional command aliases, so one package can provide multiple command
 names. On install, `tool` lists those aliases and asks whether to add them. If both the registry and your
 default resolve to different projects, `tool` prompts you to choose. `owner/repo`

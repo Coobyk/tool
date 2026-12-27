@@ -3,28 +3,31 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#000000" />
+    <meta name="theme-color" content="#09090b" />
     <meta
       name="description"
-      content="tool — install and update packages from GitHub, GitLab, and Tangled releases."
+      content="tool — install, pin, verify, and roll back release binaries from GitHub."
     />
     <title>tool — release package manager</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
     <style>
       :root {
         color-scheme: dark;
-        --bg: #000;
+        --bg: #09090b;
+        --bg-soft: #0e0e11;
+        --panel: #111115;
         --fg: #fafafa;
-        --mute: #a1a1a1;
-        --dim: #6b6b6b;
-        --line: #1e1e1e;
-        --panel: #0a0a0a;
+        --mute: #a1a1aa;
+        --dim: #6b6b76;
+        --line: #232329;
+        --line-bright: #3f3f46;
+        --accent: #a3e635;
       }
 
       * {
@@ -36,6 +39,7 @@
         background: var(--bg);
         color: var(--fg);
         -webkit-text-size-adjust: 100%;
+        scroll-behavior: smooth;
       }
 
       body {
@@ -44,6 +48,11 @@
         font-size: 16px;
         line-height: 1.55;
         -webkit-font-smoothing: antialiased;
+        background-image:
+          linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+          linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+        background-size: 64px 64px;
+        background-position: center top;
       }
 
       code,
@@ -57,335 +66,725 @@
         text-decoration: none;
       }
 
-      a:hover {
-        text-decoration: underline;
-        text-underline-offset: 0.25em;
-      }
-
       .shell {
         width: min(1120px, calc(100% - 48px));
         margin: 0 auto;
       }
 
-      header {
+      /* ---------- header ---------- */
+      .topbar {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        border-bottom: 1px solid var(--line);
+        background: rgba(9, 9, 11, 0.88);
+        backdrop-filter: blur(12px);
+      }
+
+      .topbar-inner {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 20px 0;
-        border-bottom: 1px solid var(--line);
+        height: 56px;
       }
 
       .brand {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 8px;
         font-family: "Geist Mono", ui-monospace, monospace;
-        font-size: 0.9rem;
-        font-weight: 500;
+        font-size: 0.95rem;
+        font-weight: 600;
         letter-spacing: -0.02em;
       }
 
       .brand span {
         color: var(--dim);
+        font-weight: 400;
+        font-size: 0.78rem;
       }
 
       nav {
         display: flex;
+        align-items: center;
         gap: 24px;
         font-family: "Geist Mono", ui-monospace, monospace;
-        font-size: 0.78rem;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
+        font-size: 0.75rem;
+        letter-spacing: 0.04em;
       }
 
       nav a {
         color: var(--mute);
+        transition: color 0.12s ease;
       }
 
       nav a:hover {
         color: var(--fg);
       }
 
+      nav a.cta {
+        padding: 6px 12px;
+        border: 1px solid var(--line-bright);
+        color: var(--fg);
+      }
+
+      nav a.cta:hover {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+
+      /* ---------- hero ---------- */
       main {
-        padding: 72px 0 0;
+        padding: 0 0 1px;
+      }
+
+      .hero {
+        display: grid;
+        grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+        gap: 56px;
+        align-items: center;
+        padding: 88px 0 72px;
       }
 
       .eyebrow {
-        margin: 0 0 20px;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        margin: 0 0 22px;
         color: var(--dim);
         font-family: "Geist Mono", ui-monospace, monospace;
-        font-size: 0.72rem;
-        letter-spacing: 0.16em;
-        text-transform: uppercase;
-      }
-
-      h1 {
-        margin: 0;
-        font-size: clamp(3.4rem, 10vw, 7.6rem);
-        font-weight: 500;
-        line-height: 0.92;
-        letter-spacing: -0.055em;
-      }
-
-      .lede {
-        max-width: 62ch;
-        margin: 28px 0 0;
-        color: var(--mute);
-        font-size: clamp(1rem, 1.8vw, 1.125rem);
-      }
-
-      .commands {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 0;
-        margin-top: 52px;
-        border: 1px solid var(--line);
-      }
-
-      .command {
-        padding: 18px 20px;
-      }
-
-      .command + .command {
-        border-left: 1px solid var(--line);
-      }
-
-      .command-label {
-        display: block;
-        margin-bottom: 10px;
-        color: var(--dim);
-        font-family: "Geist Mono", ui-monospace, monospace;
-        font-size: 0.68rem;
+        font-size: 0.7rem;
         letter-spacing: 0.14em;
         text-transform: uppercase;
       }
 
-      .command-line {
-        display: flex;
-        align-items: center;
-        gap: 12px;
+      .eyebrow::before {
+        content: "";
+        width: 6px;
+        height: 6px;
+        background: var(--accent);
       }
 
-      .prompt {
+      h1 {
+        margin: 0;
+        font-size: clamp(2.9rem, 7vw, 5.4rem);
+        font-weight: 600;
+        line-height: 0.98;
+        letter-spacing: -0.055em;
+      }
+
+      h1 em {
+        font-style: normal;
         color: var(--dim);
-        user-select: none;
-        font-family: "Geist Mono", ui-monospace, monospace;
-        font-size: 0.82rem;
       }
 
-      .command code {
-        flex: 1 1 auto;
-        overflow-wrap: anywhere;
-        font-size: 0.82rem;
-        color: var(--fg);
-      }
-
-      button {
-        padding: 7px 11px;
-        border: 1px solid var(--line);
-        border-radius: 0;
-        background: transparent;
+      .lede {
+        max-width: 52ch;
+        margin: 26px 0 0;
         color: var(--mute);
-        font-family: "Geist Mono", ui-monospace, monospace;
-        font-size: 0.68rem;
-        letter-spacing: 0.1em;
-        text-transform: uppercase;
-        cursor: pointer;
+        font-size: 1.02rem;
       }
 
-      button:hover {
+      .hero-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-top: 34px;
+      }
+
+      .button {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 16px;
+        border: 1px solid var(--line-bright);
+        background: transparent;
+        color: var(--fg);
+        font-family: "Geist Mono", ui-monospace, monospace;
+        font-size: 0.76rem;
+        letter-spacing: 0.04em;
+        transition:
+          background 0.12s ease,
+          color 0.12s ease,
+          border-color 0.12s ease;
+      }
+
+      .button:hover {
         border-color: var(--fg);
         background: var(--fg);
         color: var(--bg);
       }
 
-      .grid {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        margin-top: 72px;
-        border-top: 1px solid var(--line);
+      .button.primary {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+
+      .button.primary:hover {
+        background: var(--accent);
+        color: var(--bg);
+      }
+
+      .terminal {
+        border: 1px solid var(--line);
+        background: var(--panel);
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+      }
+
+      .terminal-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 9px 14px;
         border-bottom: 1px solid var(--line);
+        color: var(--dim);
+        font-family: "Geist Mono", ui-monospace, monospace;
+        font-size: 0.68rem;
+        letter-spacing: 0.08em;
       }
 
-      .card {
-        padding: 26px 24px 30px;
+      .terminal-bar .lights {
+        display: inline-flex;
+        gap: 6px;
       }
 
-      .card + .card {
+      .terminal-bar .lights i {
+        width: 7px;
+        height: 7px;
+        background: var(--line-bright);
+        display: block;
+      }
+
+      .terminal pre {
+        margin: 0;
+        padding: 20px 18px 22px;
+        overflow-x: auto;
+        color: var(--mute);
+        font-size: 0.8rem;
+        line-height: 1.9;
+      }
+
+      .terminal .p {
+        color: var(--accent);
+        user-select: none;
+      }
+
+      .terminal .cmd {
+        color: var(--fg);
+      }
+
+      .terminal .ok {
+        color: var(--fg);
+      }
+
+      .terminal .note {
+        color: var(--dim);
+      }
+
+      /* ---------- install strip ---------- */
+      .install {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        border: 1px solid var(--line);
+        background: var(--bg-soft);
+      }
+
+      .install-row {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 16px 18px;
+        min-width: 0;
+      }
+
+      .install-row + .install-row {
         border-left: 1px solid var(--line);
       }
 
-      .card .index {
-        display: block;
-        margin-bottom: 16px;
+      .install-label {
+        flex: 0 0 auto;
         color: var(--dim);
         font-family: "Geist Mono", ui-monospace, monospace;
-        font-size: 0.7rem;
-        letter-spacing: 0.14em;
+        font-size: 0.66rem;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
       }
 
-      .card h2 {
-        margin: 0 0 10px;
-        font-size: 1rem;
+      .install-row code {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 0.78rem;
+        color: var(--fg);
+      }
+
+      button.copy {
+        flex: 0 0 auto;
+        padding: 6px 10px;
+        border: 1px solid var(--line);
+        background: transparent;
+        color: var(--mute);
+        font-family: "Geist Mono", ui-monospace, monospace;
+        font-size: 0.64rem;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        cursor: pointer;
+      }
+
+      button.copy:hover {
+        border-color: var(--fg);
+        color: var(--fg);
+      }
+
+      /* ---------- section furniture ---------- */
+      section.block {
+        margin-top: 88px;
+      }
+
+      .section-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 24px;
+        margin-bottom: 28px;
+        padding-bottom: 14px;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .section-head h2 {
+        margin: 0;
+        font-family: "Geist Mono", ui-monospace, monospace;
+        font-size: 0.72rem;
+        font-weight: 500;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--mute);
+      }
+
+      .section-head span {
+        color: var(--dim);
+        font-family: "Geist Mono", ui-monospace, monospace;
+        font-size: 0.68rem;
+      }
+
+      /* ---------- facts ---------- */
+      .facts {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        border: 1px solid var(--line);
+      }
+
+      .fact {
+        padding: 22px 20px 24px;
+      }
+
+      .fact + .fact {
+        border-left: 1px solid var(--line);
+      }
+
+      .fact strong {
+        display: block;
+        margin-bottom: 8px;
+        font-family: "Geist Mono", ui-monospace, monospace;
+        font-size: 0.82rem;
+        font-weight: 500;
+        color: var(--fg);
+      }
+
+      .fact p {
+        margin: 0;
+        color: var(--dim);
+        font-size: 0.82rem;
+        line-height: 1.5;
+      }
+
+      /* ---------- features ---------- */
+      .features {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        border-top: 1px solid var(--line);
+        border-left: 1px solid var(--line);
+      }
+
+      .feature {
+        padding: 24px 22px 28px;
+        border-right: 1px solid var(--line);
+        border-bottom: 1px solid var(--line);
+      }
+
+      .feature .num {
+        display: block;
+        margin-bottom: 14px;
+        color: var(--dim);
+        font-family: "Geist Mono", ui-monospace, monospace;
+        font-size: 0.66rem;
+        letter-spacing: 0.12em;
+      }
+
+      .feature h3 {
+        margin: 0 0 8px;
+        font-size: 0.96rem;
         font-weight: 500;
         letter-spacing: -0.01em;
       }
 
-      .card p {
+      .feature p {
         margin: 0;
         color: var(--mute);
-        font-size: 0.88rem;
+        font-size: 0.86rem;
+        line-height: 1.55;
       }
 
-      .card code {
+      .feature code {
         color: var(--fg);
-        font-size: 0.82rem;
+        font-size: 0.8rem;
       }
 
-      section.usage {
-        margin-top: 72px;
-      }
-
-      section.usage h2 {
-        margin: 0 0 16px;
-        font-family: "Geist Mono", ui-monospace, monospace;
-        font-size: 0.72rem;
-        font-weight: 500;
-        letter-spacing: 0.16em;
-        text-transform: uppercase;
-        color: var(--dim);
-      }
-
-      pre {
-        margin: 0;
-        padding: 22px 24px;
-        overflow-x: auto;
+      /* ---------- usage ---------- */
+      .usage-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
         border: 1px solid var(--line);
-        border-radius: 0;
         background: var(--panel);
-        color: var(--mute);
-        font-size: 0.82rem;
-        line-height: 1.8;
       }
 
+      .usage-grid pre {
+        margin: 0;
+        padding: 22px;
+        overflow-x: auto;
+        color: var(--mute);
+        font-size: 0.8rem;
+        line-height: 1.95;
+        border-right: 1px solid var(--line);
+      }
+
+      .usage-grid .comment {
+        color: var(--dim);
+      }
+
+      .usage-side {
+        padding: 22px;
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+
+      .usage-side p {
+        margin: 0;
+        color: var(--mute);
+        font-size: 0.86rem;
+      }
+
+      .usage-side a {
+        color: var(--fg);
+        text-decoration: underline;
+        text-decoration-color: var(--line-bright);
+        text-underline-offset: 0.25em;
+      }
+
+      .usage-side a:hover {
+        text-decoration-color: var(--accent);
+      }
+
+      /* ---------- registry teaser ---------- */
+      .teaser {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 32px;
+        padding: 32px 28px;
+        border: 1px solid var(--line);
+        background: linear-gradient(135deg, var(--panel), var(--bg-soft));
+      }
+
+      .teaser h2 {
+        margin: 0 0 8px;
+        font-size: 1.3rem;
+        font-weight: 500;
+        letter-spacing: -0.025em;
+      }
+
+      .teaser p {
+        margin: 0;
+        max-width: 58ch;
+        color: var(--mute);
+        font-size: 0.9rem;
+      }
+
+      /* ---------- footer ---------- */
       footer {
-        margin-top: 96px;
-        padding: 24px 0 48px;
+        margin-top: 104px;
         border-top: 1px solid var(--line);
+      }
+
+      .footer-inner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 24px;
+        padding: 26px 0 44px;
         color: var(--dim);
         font-family: "Geist Mono", ui-monospace, monospace;
-        font-size: 0.72rem;
-        letter-spacing: 0.02em;
+        font-size: 0.7rem;
       }
 
-      footer a {
+      .footer-inner a {
         color: var(--mute);
       }
 
-      @media (max-width: 760px) {
-        .commands {
+      .footer-inner a:hover {
+        color: var(--fg);
+      }
+
+      @media (max-width: 900px) {
+        .hero {
+          grid-template-columns: 1fr;
+          gap: 40px;
+          padding: 56px 0 48px;
+        }
+
+        .facts {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        .fact:nth-child(3) {
+          border-left: 0;
+        }
+
+        .fact:nth-child(n + 3) {
+          border-top: 1px solid var(--line);
+        }
+
+        .features {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        .usage-grid {
           grid-template-columns: 1fr;
         }
 
-        .command + .command {
+        .usage-grid pre {
+          border-right: 0;
+          border-bottom: 1px solid var(--line);
+        }
+      }
+
+      @media (max-width: 640px) {
+        .shell {
+          width: calc(100% - 32px);
+        }
+
+        .install {
+          grid-template-columns: 1fr;
+        }
+
+        .install-row + .install-row {
           border-left: 0;
           border-top: 1px solid var(--line);
         }
 
-        .grid {
+        .features {
           grid-template-columns: 1fr;
         }
 
-        .card + .card {
-          border-left: 0;
-          border-top: 1px solid var(--line);
+        .teaser {
+          flex-direction: column;
+          align-items: flex-start;
+        }
+
+        .footer-inner {
+          flex-direction: column;
+          align-items: flex-start;
         }
       }
     </style>
   </head>
   <body>
-    <div class="shell">
-      <header>
-        <a class="brand" href="/">tool <span>/ coobyk</span></a>
+    <header class="topbar">
+      <div class="shell topbar-inner">
+        <a class="brand" href="/">tool <span>by coobyk</span></a>
         <nav>
           <a href="/registry">Registry</a>
           <a href="https://github.com/Coobyk/tool">GitHub ↗</a>
+          <a class="cta" href="/registry">Submit</a>
         </nav>
-      </header>
+      </div>
+    </header>
 
+    <div class="shell">
       <main>
-        <p class="eyebrow">personal release manager</p>
-        <h1>Install your stuff.</h1>
-        <p class="lede">
-          tool fetches binaries from GitHub, GitLab, and Tangled releases, installs them into
-          versioned directories, and links the active release into your PATH. Roll back
-          instantly; keep the last three versions.
-        </p>
-
-        <div class="commands">
-          <div class="command">
-            <span class="command-label">Linux</span>
-            <div class="command-line">
-              <span class="prompt">$</span>
-              <code id="install-command">curl -fsSL https://tool.coobyk.com/install.sh | sh</code>
-              <button type="button" data-copy="install-command">Copy</button>
+        <section class="hero">
+          <div>
+            <p class="eyebrow">release package manager</p>
+            <h1>Ship binaries.<br /><em>Skip the ceremony.</em></h1>
+            <p class="lede">
+              tool installs versioned binaries straight from GitHub releases, verifies every asset
+              against a pinned digest, and keeps the last three versions for instant rollback.
+            </p>
+            <div class="hero-actions">
+              <a class="button primary" href="#install">Install tool</a>
+              <a class="button" href="/registry">Browse the registry</a>
             </div>
           </div>
-          <div class="command">
-            <span class="command-label">Windows PowerShell</span>
-            <div class="command-line">
-              <span class="prompt">PS&gt;</span>
-              <code id="windows-install-command">irm https://tool.coobyk.com/install.ps1 | iex</code>
-              <button type="button" data-copy="windows-install-command">Copy</button>
+
+          <div class="terminal" aria-label="example tool session">
+            <div class="terminal-bar">
+              <span>~/</span>
+              <span class="lights"><i></i><i></i><i></i></span>
             </div>
-          </div>
-        </div>
+            <pre><span class="p">$</span> <span class="cmd">tool install btree</span>
+<span class="note">installed</span> <span class="ok">btree</span> v0.2.1 <span class="note">-> ~/.local/bin/btree</span>
 
-        <div class="grid">
-          <div class="card">
-            <span class="index">01 /</span>
-            <h2>Install</h2>
-            <p>Run the command above. The binary lands in <code>~/.local/bin/tool</code>.</p>
-          </div>
-          <div class="card">
-            <span class="index">02 /</span>
-            <h2>PATH</h2>
-            <p>
-              Make sure <code>~/.local/bin</code> is on your <code>PATH</code>. The installer
-              reminds you if it is not.
-            </p>
-          </div>
-          <div class="card">
-            <span class="index">03 /</span>
-            <h2>Install packages</h2>
-            <p>
-              <code>tool install btree</code> installs your project. Use
-              <code>gitlab:group/repo</code> or <code>tangled:owner/repo</code> for other forges.
-            </p>
-          </div>
-        </div>
+<span class="p">$</span> <span class="cmd">tool update</span>
+<span class="ok">btree</span> <span class="note">updated to</span> v0.2.2
 
-        <section class="usage">
-          <h2>Quick usage</h2>
-          <pre><code>$ tool install btree
-$ tool install gitlab:group/project
-$ tool install tangled:owner/project
-
-$ tool update              # update everything installed
-$ tool list                # show installed packages
-$ tool versions btree      # list retained versions
-$ tool rollback btree      # switch to the previous version
-$ tool remove btree</code></pre>
+<span class="p">$</span> <span class="cmd">tool rollback btree</span>
+<span class="ok">btree</span> <span class="note">rolled back to</span> v0.2.1</pre>
+          </div>
         </section>
 
-        <section class="usage">
-          <h2>Manual install</h2>
-          <pre><code>curl -fsSL https://github.com/Coobyk/tool/releases/latest/download/tool-linux-x86_64.tar.gz -o /tmp/tool.tar.gz
-tar -xzf /tmp/tool.tar.gz -C /tmp
-install -m755 /tmp/tool-linux-x86_64/tool ~/.local/bin/tool</code></pre>
+        <section class="install" id="install">
+          <div class="install-row">
+            <span class="install-label">Linux / macOS</span>
+            <code id="install-linux">curl -fsSL https://tool.coobyk.com/install.sh | sh</code>
+            <button class="copy" type="button" data-copy="install-linux">Copy</button>
+          </div>
+          <div class="install-row">
+            <span class="install-label">Windows</span>
+            <code id="install-windows">irm https://tool.coobyk.com/install.ps1 | iex</code>
+            <button class="copy" type="button" data-copy="install-windows">Copy</button>
+          </div>
+        </section>
+
+        <section class="block">
+          <div class="facts">
+            <div class="fact">
+              <strong>Pinned digests</strong>
+              <p>Every promoted asset is hashed and re-verified on install and update.</p>
+            </div>
+            <div class="fact">
+              <strong>Trusted CI only</strong>
+              <p>Releases must come from reviewed workflows on GitHub or hosted runners.</p>
+            </div>
+            <div class="fact">
+              <strong>Instant rollback</strong>
+              <p>The previous three versions stay installed. Switch back in one command.</p>
+            </div>
+            <div class="fact">
+              <strong>Written in Blood</strong>
+              <p>A single native binary, no runtime, no package manager dependency.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="block">
+          <div class="section-head">
+            <h2>What it does</h2>
+            <span>01 — 06</span>
+          </div>
+          <div class="features">
+            <div class="feature">
+              <span class="num">01 / install</span>
+              <h3>One command per package</h3>
+              <p>
+                <code>tool install btree</code> resolves the release, picks the right asset for your
+                platform, and links it into your PATH.
+              </p>
+            </div>
+            <div class="feature">
+              <span class="num">02 / update</span>
+              <h3>Parallel updates</h3>
+              <p>
+                <code>tool update</code> checks every installed package concurrently and only prints
+                the ones that actually changed.
+              </p>
+            </div>
+            <div class="feature">
+              <span class="num">03 / verify</span>
+              <h3>Digest pinning</h3>
+              <p>
+                Registry entries pin a blake3 digest for each platform asset. A tampered release
+                fails the checksum check before it touches disk.
+              </p>
+            </div>
+            <div class="feature">
+              <span class="num">04 / versions</span>
+              <h3>Version history</h3>
+              <p>
+                Install a specific tag with <code>--version</code>, list what is kept, and switch
+                between versions at any time.
+              </p>
+            </div>
+            <div class="feature">
+              <span class="num">05 / registry</span>
+              <h3>Verified submissions</h3>
+              <p>
+                Submit a repository and agents verify provenance, review the workflow and source,
+                then pin the package automatically.
+              </p>
+            </div>
+            <div class="feature">
+              <span class="num">06 / agents</span>
+              <h3>Sync your agent setup</h3>
+              <p>
+                <code>tool agents sync</code> keeps AGENTS.md and skills aligned across Git and
+                every directory on your machine.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section class="block">
+          <div class="section-head">
+            <h2>Quick usage</h2>
+            <span>terminal</span>
+          </div>
+          <div class="usage-grid">
+            <pre><span class="p">$</span> tool install btree
+<span class="p">$</span> tool install spectra --version v0.1.2
+<span class="p">$</span> tool update            <span class="comment"># update everything in parallel</span>
+<span class="p">$</span> tool list                <span class="comment"># installed packages</span>
+<span class="p">$</span> tool versions btree      <span class="comment"># retained versions</span>
+<span class="p">$</span> tool rollback btree      <span class="comment"># previous version</span>
+<span class="p">$</span> tool remove btree</pre>
+            <div class="usage-side">
+              <p>
+                Packages are resolved from the registry or directly from a release URL. Missing a
+                project? <a href="/registry">Submit it for verification</a> and it will be pinned
+                automatically.
+              </p>
+              <p>
+                Read the <a href="https://github.com/Coobyk/tool#readme">README</a> for the full
+                command reference, agent setup, and rollback details.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section class="block">
+          <div class="teaser">
+            <div>
+              <h2>A registry verified by agents.</h2>
+              <p>
+                Every package is checked for build provenance, reviewed against its source diff,
+                and pinned with asset digests before it appears here.
+              </p>
+            </div>
+            <a class="button" href="/registry">Open the registry</a>
+          </div>
         </section>
       </main>
 
       <footer>
-        tool is written in Blood. Source and releases:
-        <a href="https://github.com/Coobyk/tool">github.com/Coobyk/tool</a>
+        <div class="footer-inner">
+          <span>tool — written in Blood</span>
+          <span>
+            <a href="https://github.com/Coobyk/tool">github.com/Coobyk/tool</a> ·
+            <a href="https://github.com/Coobyk/registry">registry</a>
+          </span>
+        </div>
       </footer>
     </div>
 
@@ -401,7 +800,7 @@ install -m755 /tmp/tool-linux-x86_64/tool ~/.local/bin/tool</code></pre>
               button.textContent = 'Copy';
             }, 1400);
           } catch {
-            button.textContent = 'Copy failed';
+            button.textContent = 'Failed';
           }
         });
       });
