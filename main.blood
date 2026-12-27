@@ -1668,3 +1668,10 @@ test "truncate text respects width" {
     assert tool.truncate_text("short", 10) == "short"
     assert tool.truncate_text("a long package description", 12) == "a long pa..."
 }
+
+test "auth headers stay on expected forge hosts" {
+    assert tool.auth_allowed_for("https://github.com/a/b/releases/download/x.zip".clone(), "github".clone())
+    assert !tool.auth_allowed_for("https://evil.example/x.zip".clone(), "github".clone())
+    assert tool.auth_allowed_for("https://gitlab.com/a/b".clone(), "gitlab".clone())
+    assert !tool.auth_allowed_for("https://gitlab.com/a/b".clone(), "github".clone())
+}
