@@ -253,9 +253,22 @@ fn install_from_repo(repo_dir: str, config: tool.AgentsConfig) needs { std.sys.F
     }
     let skills_src = std.path.join(repo_dir.clone(), "skills".clone())
     if std.sys.Fs.exists(skills_src.clone()) catch { _ => false } {
+        let entries = std.sys.Fs.list(skills_src.clone()) catch { _ => return }
         for target in config.skill_targets {
             if tool.expand_home_opt(target.clone()) is .Some(dest) {
-                tool.copy_dir(skills_src.clone(), dest)
+                std.sys.Fs.make_dir_all(dest.clone()) catch { _ => continue }
+                for entry in entries {
+                    if entry.name == ".system" || entry.name == ".git" {
+                        continue
+                    }
+                    let src = std.path.join(skills_src.clone(), entry.name.clone())
+                    let dst = std.path.join(dest.clone(), entry.name.clone())
+                    if entry.kind is .Dir {
+                        tool.copy_dir(src, dst)
+                    } else if entry.kind is .File {
+                        tool.copy_file(src, dst)
+                    }
+                }
             }
         }
     }
@@ -358,6 +371,9 @@ fn collect_local_changes(repo_dir: str, config: tool.AgentsConfig) -> bool needs
     for target in config.skill_targets {
         if tool.expand_home_opt(target.clone()) is .Some(dir) {
             for rel in tool.list_files(dir.clone(), "".clone()) {
+                if rel == ".system" || rel.starts_with(".system/") {
+                    continue
+                }
                 let src_path = std.path.join(dir.clone(), rel.clone())
                 let repo_path = std.path.join(repo_dir.clone(), "skills/${rel}")
                 if tool.read_optional(src_path.clone()) is .Some(value) {
