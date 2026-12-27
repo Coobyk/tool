@@ -545,7 +545,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let asset = if choice.selected is .Some(selected) { selected.clone() } else { tool.prompt_asset(choice.candidates)? }
     let asset_data = tool.download_asset(asset.url.clone(), target.source.clone())?
     if entry is .Some(value) && !tool.verify_asset_digest(value.clone(), platform.clone(), release.tag.clone(), asset.name.clone(), asset_data) {
-        fail tool.ToolError.Message { text: "checksum mismatch for '${asset.name}' from ${target.project}; refusing to install" }
+        fail tool.ToolError.Message { text: "could not verify '${asset.name}' for ${release.tag} from ${target.project} (not the pinned version, or digest mismatch); refusing to install" }
     }
     let binary = if desktop {
         let executable_name = if entry is .Some(value) && !value.executable.is_empty() {
@@ -661,7 +661,7 @@ fails { tool.ToolError, std.sys.IoError, std.json.Bad } {
     let asset = if choice.selected is .Some(selected) { selected.clone() } else { tool.prompt_asset(choice.candidates)? }
     let data = tool.download_asset(asset.url.clone(), target.source.clone())?
     if entry_opt is .Some(value) && !tool.verify_asset_digest(value.clone(), platform.clone(), release.tag.clone(), asset.name.clone(), data) {
-        fail tool.ToolError.Message { text: "checksum mismatch for '${asset.name}' from ${target.project}; refusing to update" }
+        fail tool.ToolError.Message { text: "could not verify '${asset.name}' for ${release.tag} from ${target.project} (not the pinned version, or digest mismatch); refusing to update" }
     }
     let selected = tool.extract_binary(asset.name.clone(), move data, "tool".clone())?
     let current = std.sys.Process.self_path()?

@@ -270,8 +270,8 @@ pub fn blake3_hex(data: [u8]) -> str {
 }
 
 /// Verifies a downloaded release asset against the digest pinned in the registry.
-/// Older registry entries without a pinned digest are allowed for now; once a
-/// digest exists, mismatches are rejected.
+/// The digest only applies to the pinned release: requesting another version
+/// through a registry entry is refused rather than installed unverified.
 pub fn verify_asset_digest(
     entry: tool.RegistryEntry,
     platform: tool.Platform,
@@ -279,8 +279,11 @@ pub fn verify_asset_digest(
     asset_name: str,
     data: [u8],
 ) -> bool {
-    if !entry.version.is_empty() && entry.version != release_tag {
+    if entry.version.is_empty() {
         return true
+    }
+    if entry.version != release_tag {
+        return false
     }
     let expected = tool.registry_asset_digest(entry.clone(), platform.clone())
     if expected.is_empty() {
@@ -656,5 +659,5 @@ test "registry digests verify downloaded assets" {
     let platform = tool.Platform { os: "linux".clone(), arch: "x86_64".clone() }
     assert tool.verify_asset_digest(entry.clone(), platform.clone(), "v1".clone(), "app-linux-x86_64.tar.gz".clone(), data)
     assert !tool.verify_asset_digest(entry.clone(), platform.clone(), "v1".clone(), "app-linux-x86_64.tar.gz".clone(), [100])
-    assert tool.verify_asset_digest(entry, platform, "v0.9".clone(), "app-linux-x86_64.tar.gz".clone(), [100])
+    assert !tool.verify_asset_digest(entry, platform, "v0.9".clone(), "app-linux-x86_64.tar.gz".clone(), data)
 }
