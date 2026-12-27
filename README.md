@@ -119,7 +119,7 @@ says which local paths each file should be written to.
 
 ```sh
 tool agents setup        # pick or create the GitHub repo, then seed it from this machine
-tool agents sync         # pull remote changes and push local ones
+tool agents sync "message"  # pull remote changes, push local ones, record a changelog line
 tool agents status       # show the configured repo and targets
 tool agents versions     # list tagged versions
 tool agents rollback v2  # restore the local targets to an earlier version

@@ -1,6 +1,7 @@
 namespace tool
 
 const AGENTS_CONFIG_FILE: str = "tool-agents.json"
+const AGENTS_CHANGELOG_FILE: str = "CHANGELOG.md"
 
 @derive(std.Json)
 pub struct AgentsConfig {
@@ -334,12 +335,23 @@ fn git_dirty(repo_dir: str) -> bool needs { std.sys.Process } {
     raw.len() > 0
 }
 
-fn commit_and_release(repo_dir: str) -> str needs { std.sys.Process } {
+fn append_changelog(repo_dir: str, version: str, message: str) needs { std.sys.Fs } {
+    let path = std.path.join(repo_dir.clone(), tool.AGENTS_CHANGELOG_FILE.clone())
+    let existing = tool.read_optional(path.clone()) ?? "# Changelog\n".clone()
+    let separator = if existing.len() > 0 && !existing.ends_with("\n") { "\n" } else { "" }
+    std.sys.write_text(path.clone(), "${existing}${separator}- ${version}: ${message}\n") catch { _ => () }
+}
+
+fn commit_and_release(repo_dir: str, message: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let next = tool.next_version_tag(repo_dir.clone())
+    if message.len() > 0 {
+        tool.append_changelog(repo_dir.clone(), next.clone(), message.clone())
+    }
     let _ = tool.git_run(repo_dir.clone(), ["add".clone(), "-A".clone()])
-    if !tool.git_run(repo_dir.clone(), ["commit".clone(), "-m".clone(), "Update agents".clone()]) {
+    let commit_message = if message.len() > 0 { message.clone() } else { "Update agents".clone() }
+    if !tool.git_run(repo_dir.clone(), ["commit".clone(), "-m".clone(), commit_message]) {
         return "".clone()
     }
-    let next = tool.next_version_tag(repo_dir.clone())
     let _ = tool.git_run(repo_dir.clone(), ["tag".clone(), next.clone()])
     if tool.git_run(repo_dir.clone(), ["push".clone(), "origin".clone(), "HEAD".clone()]) {
         let _ = tool.git_run(repo_dir.clone(), ["push".clone(), "origin".clone(), next.clone()])
@@ -347,6 +359,21 @@ fn commit_and_release(repo_dir: str) -> str needs { std.sys.Process } {
     } else {
         "".clone()
     }
+}
+
+fn sync_message(args: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        if (args[i] == "-m" || args[i] == "--message") && i + 1 < args.len() {
+            parts.push(args[i + 1].clone())
+            i += 2
+        } else {
+            parts.push(args[i].clone())
+            i += 1
+        }
+    }
+    std.text.join(parts, " ")
 }
 
 fn collect_local_changes(repo_dir: str, config: tool.AgentsConfig) -> bool needs { std.sys.Fs, std.sys.Env } {
@@ -529,7 +556,7 @@ pub fn agents_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("tool agents - manage AGENTS.md and skills in a git repository\n")?
     std.sys.Stdio.write_out("\nUsage:\n")?
     std.sys.Stdio.write_out("  tool agents setup [--owner OWNER] [--name NAME]\n")?
-    std.sys.Stdio.write_out("  tool agents sync\n")?
+    std.sys.Stdio.write_out("  tool agents sync [MESSAGE]\n")?
     std.sys.Stdio.write_out("  tool agents status\n")?
     std.sys.Stdio.write_out("  tool agents versions\n")?
     std.sys.Stdio.write_out("  tool agents rollback <VERSION>\n")?
@@ -652,7 +679,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
             hashes: Vec.new<str>(),
         }
         tool.save_agents_state(paths.clone(), state)?
-        return tool.agents_sync(paths.clone())?
+        return tool.agents_sync(paths.clone(), "".clone())?
     }
 
     let agents_targets = tool.existing_targets(tool.agent_candidates())
@@ -719,7 +746,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     0
 }
 
-fn agents_sync(paths: tool.Paths) -> u8
+fn agents_sync(paths: tool.Paths, message: str) -> u8
 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let state = match tool.load_agents_state(paths.clone()) {
@@ -737,10 +764,14 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let _ = tool.git_run(repo_dir.clone(), ["fetch".clone(), "--tags".clone(), "origin".clone()])
 
     let pushed_version = state.last_version.clone()
+    let message_used = false
     if tool.git_dirty(repo_dir.clone()) {
-        let released = tool.commit_and_release(repo_dir.clone())
+        let released = tool.commit_and_release(repo_dir.clone(), message.clone())
         if released.len() > 0 {
             std.sys.Stdio.write_out("Pushed local changes as ${released}\n")?
+            if message.len() > 0 {
+                message_used = true
+            }
         }
     }
 
@@ -770,11 +801,21 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
 
     let local_changed = tool.collect_local_changes(repo_dir.clone(), config.clone()) || tool.git_dirty(repo_dir.clone())
     if local_changed {
-        let released = tool.commit_and_release(repo_dir.clone())
+        let released = tool.commit_and_release(repo_dir.clone(), message.clone())
         if released.len() > 0 {
             std.sys.Stdio.write_out("Pushed local changes as ${released}\n")?
+            if message.len() > 0 {
+                message_used = true
+            }
         } else {
             std.sys.Stdio.write_out("Could not push changes to ${state.url}\n")?
+        }
+    } else if message.len() > 0 && !message_used {
+        let next = tool.next_version_tag(repo_dir.clone())
+        tool.append_changelog(repo_dir.clone(), next, message.clone())
+        let released = tool.commit_and_release(repo_dir.clone(), "".clone())
+        if released.len() > 0 {
+            std.sys.Stdio.write_out("Recorded changelog for ${released}\n")?
         }
     }
 
@@ -871,7 +912,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     }
     tool.install_from_repo(repo_dir.clone(), config.clone())
     tool.unify_targets(repo_dir.clone(), config.clone())
-    let _ = tool.commit_and_release(repo_dir.clone())
+    let _ = tool.commit_and_release(repo_dir.clone(), "Roll back to ${version}".clone())
     let released = tool.latest_version_tag(repo_dir.clone())
     let current = if released.len() > 0 { released.clone() } else { version.clone() }
     tool.save_agents_state(paths.clone(), tool.AgentsState {
@@ -899,7 +940,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         return tool.agents_setup(rest, paths)?
     }
     if sub == "sync" {
-        return tool.agents_sync(paths)?
+        return tool.agents_sync(paths, tool.sync_message(rest.clone()))?
     }
     if sub == "status" {
         return tool.agents_status(paths)?
