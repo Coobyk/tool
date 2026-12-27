@@ -554,6 +554,30 @@ fn flag_value(args: Vec<str>, name: str) -> Option<str> {
     Option.None
 }
 
+fn merge_discovered_targets(config: tool.AgentsConfig) -> tool.AgentsConfig needs { std.sys.Fs, std.sys.Env } {
+    let agents_md = config.agents_md.clone()
+    for candidate in tool.agent_candidates() {
+        if !agents_md.contains(candidate.clone()) {
+            if tool.expand_home_opt(candidate.clone()) is .Some(path) {
+                if std.sys.Fs.exists(path) catch { _ => false } {
+                    agents_md.push(candidate.clone())
+                }
+            }
+        }
+    }
+    let skill_targets = config.skill_targets.clone()
+    for candidate in tool.skill_candidates() {
+        if !skill_targets.contains(candidate.clone()) {
+            if tool.expand_home_opt(candidate.clone()) is .Some(path) {
+                if std.sys.Fs.exists(path) catch { _ => false } {
+                    skill_targets.push(candidate.clone())
+                }
+            }
+        }
+    }
+    tool.AgentsConfig { schema: config.schema, agents_md: agents_md, skill_targets: skill_targets }
+}
+
 fn write_agents_config(repo_dir: str, config: tool.AgentsConfig) needs { std.sys.Fs } fails { std.sys.IoError } {
     let path = std.path.join(repo_dir.clone(), tool.AGENTS_CONFIG_FILE.clone())
     let raw = std.json.encode<tool.AgentsConfig>(config)
@@ -722,9 +746,17 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
 
     let _ = tool.git_run(repo_dir.clone(), ["pull".clone(), "--ff-only".clone(), "origin".clone(), state.branch.clone()])
 
-    let config = match tool.load_agents_config(repo_dir.clone()) {
+    let loaded = match tool.load_agents_config(repo_dir.clone()) {
         Option.Some(value) => value,
         Option.None => fail tool.ToolError.Message { text: "repository has no ${tool.AGENTS_CONFIG_FILE}" },
+    }
+    let merged = tool.merge_discovered_targets(loaded.clone())
+    let config = if merged.agents_md.len() != loaded.agents_md.len() || merged.skill_targets.len() != loaded.skill_targets.len() {
+        tool.write_agents_config(repo_dir.clone(), merged.clone())?
+        std.sys.Stdio.write_out("Discovered new agent targets\n")?
+        merged
+    } else {
+        loaded
     }
 
     let current_hashes = tool.repo_hashes(repo_dir.clone())
