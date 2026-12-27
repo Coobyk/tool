@@ -50,7 +50,7 @@ fn display_version(value: str) -> str {
 }
 
 fn print_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("${tool.paint_bold("tool".clone())} ${tool.paint_dim("- install and update your release packages".clone())}\n")?
+    std.sys.Stdio.write_out("tool - install and update your release packages\n")?
     std.sys.Stdio.write_out("\nUsage:\n")?
     std.sys.Stdio.write_out("  tool install <name | owner/repo> [--version TAG] [--asset TEXT] [--name NAME]\n")?
     std.sys.Stdio.write_out("  tool update [PACKAGE...]\n")?
@@ -313,7 +313,7 @@ fails { std.sys.IoError, std.Malformed, std.json.Bad } {
 
 fn print_installed(paths: tool.Paths, state: tool.State) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if state.packages.is_empty() {
-        std.sys.Stdio.write_out("${tool.paint_dim("no packages installed".clone())}\n")?
+        std.sys.Stdio.write_out("no packages installed\n")?
         return
     }
     for pkg in state.packages {
@@ -513,10 +513,8 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
                 description.clone(),
             )?
         }
-        if updating {
-            std.sys.Stdio.write_out("${tool.paint_cyan(name.clone())}: ${tool.paint_green("already up to date".clone())} (${tool.paint_yellow(tool.display_version(release.tag.clone()))})\n")?
-        } else {
-            std.sys.Stdio.write_out("${tool.paint_cyan(name.clone())}: ${tool.paint_green("already installed".clone())} (${tool.paint_yellow(tool.display_version(release.tag.clone()))})\n")?
+        if !updating {
+            std.sys.Stdio.write_out("${tool.paint_cyan(name.clone())}: ${tool.paint_dim("already installed".clone())} (${tool.paint_yellow(tool.display_version(release.tag.clone()))})\n")?
         }
         return 0
     }
@@ -596,9 +594,9 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     tool.save_state(paths, next_state)?
 
     if updating {
-        std.sys.Stdio.write_out("${tool.paint_cyan(name.clone())}: ${tool.paint_green("updated to".clone())} ${tool.paint_yellow(tool.display_version(release.tag.clone()))}\n")?
+        std.sys.Stdio.write_out("${tool.paint_cyan(name.clone())}: ${tool.paint_dim("updated to".clone())} ${tool.paint_yellow(tool.display_version(release.tag.clone()))}\n")?
     } else {
-        std.sys.Stdio.write_out("${tool.paint_green("installed".clone())} ${tool.paint_cyan(name.clone())} ${tool.paint_yellow(tool.display_version(release.tag.clone()))} ${tool.paint_dim("->".clone())} ${tool.paint_dim("${paths.bin}/${name}".clone())}\n")?
+        std.sys.Stdio.write_out("${tool.paint_dim("installed".clone())} ${tool.paint_cyan(name.clone())} ${tool.paint_yellow(tool.display_version(release.tag.clone()))} ${tool.paint_dim("->".clone())} ${tool.paint_dim("${paths.bin}/${name}".clone())}\n")?
     }
     0
 }
@@ -652,7 +650,6 @@ fails { tool.ToolError, std.sys.IoError, std.json.Bad } {
     }
     let release = tool.fetch_release(target.clone(), pinned)?
     if !tool.version_gt(release.tag.clone(), tool.VERSION.clone()) {
-        std.sys.Stdio.write_out("${tool.paint_bold("tool".clone())}: ${tool.paint_green("already up to date".clone())} (${tool.paint_yellow(tool.display_version(tool.VERSION.clone()))})\n")?
         return false
     }
     let platform = tool.target_platform()
@@ -663,7 +660,7 @@ fails { tool.ToolError, std.sys.IoError, std.json.Bad } {
     let current = std.sys.Process.self_path()?
     tool.replace_executable(current, selected.data)?
     std.sys.Stdio.write_out(
-        "${tool.paint_bold("tool".clone())}: ${tool.paint_green("updated to".clone())} ${tool.paint_yellow(tool.display_version(release.tag.clone()))} ${tool.paint_dim("(restart to use the new version)".clone())}\n"
+        "${tool.paint_cyan("tool".clone())}: ${tool.paint_dim("updated to".clone())} ${tool.paint_yellow(tool.display_version(release.tag.clone()))} ${tool.paint_dim("(restart to use the new version)".clone())}\n"
     )?
     true
 }
@@ -678,6 +675,71 @@ struct UpdateJob {
 struct UpdateCheck {
     release: Option<tool.Release>,
     failed: bool,
+}
+
+fn download_token_for(source: str) -> Option<str> needs { std.sys.Env } {
+    if source == "github" {
+        if std.sys.Env.var("GITHUB_TOKEN") is .Some(value) {
+            if value.len() > 0 {
+                return Option.Some(value)
+            }
+        }
+        std.sys.Env.var("GH_TOKEN")
+    } else if source == "gitlab" {
+        std.sys.Env.var("GITLAB_TOKEN")
+    } else if source == "gitcafe" {
+        std.sys.Env.var("GITCAFE_TOKEN")
+    } else {
+        Option.None
+    }
+}
+
+struct UpdatePlan {
+    index: u64,
+    job: u64,
+    paths: tool.Paths,
+    name: str,
+    version: str,
+    asset_url: str,
+    asset_name: str,
+    source: str,
+    token: Option<str>,
+    desktop: bool,
+    executable: str,
+}
+
+struct UpdateDone {
+    index: u64,
+    ok: bool,
+    binary: str,
+    error: str,
+}
+
+fn run_update_plan(plan: tool.UpdatePlan) -> tool.UpdateDone needs { std.sys.Fs, http.Client } {
+    try {
+        let data = tool.download_asset_with(plan.asset_url.clone(), plan.source.clone(), plan.token.clone())?
+        let binary = if plan.desktop {
+            tool.install_desktop_bundle(
+                plan.paths.clone(),
+                plan.name.clone(),
+                plan.version.clone(),
+                plan.asset_name.clone(),
+                move data,
+                plan.executable.clone(),
+            )?
+        } else {
+            tool.install_asset(
+                plan.paths.clone(),
+                plan.name.clone(),
+                plan.version.clone(),
+                plan.asset_name.clone(),
+                move data,
+            )?
+        }
+        tool.UpdateDone { index: plan.index, ok: true, binary: binary, error: "".clone() }
+    } catch {
+        _ => tool.UpdateDone { index: plan.index, ok: false, binary: "".clone(), error: "install failed".clone() },
+    }
 }
 
 fn check_release(request: tool.ReleaseRequest) -> tool.UpdateCheck needs { http.Client } {
@@ -696,7 +758,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let registry = tool.fetch_registry()?
     if state.packages.is_empty() {
         if args.is_empty() {
-            std.sys.Stdio.write_out("${tool.paint_dim("no packages installed".clone())}\n")?
+            std.sys.Stdio.write_out("no packages installed\n")?
             return 0
         }
         for i in 0..args.len() {
@@ -736,22 +798,82 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
                 prefetched[index] = check.release.clone()
             }
         }
+        let plans: Vec<tool.UpdatePlan> = []
         for i in 0..jobs.len() {
             let job = jobs[i]
-            if had_error && prefetched[i] is .None && job.target.source == "github" {
+            let release = match prefetched[i] {
+                Option.Some(value) => value,
+                Option.None => continue,
+            }
+            let at = match tool.find_package(state.clone(), job.name.clone()) {
+                Option.Some(value) => value,
+                Option.None => continue,
+            }
+            let current = state.packages[at].current.clone()
+            if current == release.tag || tool.version_gt(current.clone(), release.tag.clone()) {
                 continue
             }
-            let _ = tool.do_install(
-                paths,
-                job.target.clone(),
-                job.pin.clone(),
-                false,
-                job.entry.clone(),
-                .None,
-                Option.Some(job.name.clone()),
-                true,
-                prefetched[i].clone(),
-            )?
+            let platform = tool.target_platform()
+            let hint: Option<str> = if job.entry is .Some(e) {
+                tool.registry_asset_hint(e.clone(), platform.clone())
+            } else {
+                Option.None
+            }
+            let choice = tool.choose_asset(release.assets.clone(), hint, platform.clone())?
+            let asset = if choice.selected is .Some(selected) { selected.clone() } else { tool.prompt_asset(choice.candidates)? }
+            let desktop = if job.entry is .Some(e) { tool.is_desktop_entry(e.clone()) } else { false }
+            let executable = if job.entry is .Some(e) && !e.executable.is_empty() { e.executable.clone() } else { job.name.clone() }
+            plans.push(tool.UpdatePlan {
+                index: plans.len(),
+                job: i,
+                paths: paths.clone(),
+                name: job.name.clone(),
+                version: release.tag.clone(),
+                asset_url: asset.url.clone(),
+                asset_name: asset.name.clone(),
+                source: job.target.source.clone(),
+                token: tool.download_token_for(job.target.source.clone()),
+                desktop: desktop,
+                executable: executable,
+            })
+        }
+        let done = std.tasks.par_map(plans.view_of(), { plan => tool.run_update_plan(plan) })
+        for d in done {
+            let plan = plans[d.index]
+            let job = jobs[plan.job]
+            if !d.ok {
+                std.sys.Stdio.write_out("${tool.paint_cyan(plan.name.clone())}: ${tool.paint_red(d.error.clone())}\n")?
+                had_error = true
+                continue
+            }
+            let state_now = tool.load_state(paths.clone())?
+            let existing = tool.find_package(state_now.clone(), plan.name.clone())
+            let old_versions: Vec<str> = if existing is .Some(at) { state_now.packages[at].versions.clone() } else { [] }
+            let old_aliases: Vec<str> = if existing is .Some(at) { state_now.packages[at].aliases.clone() } else { [] }
+            let requested: Vec<str> = if job.entry is .Some(e) { e.aliases.clone() } else { [] }
+            let approved = tool.select_aliases(plan.name.clone(), requested, old_aliases.clone(), true)?
+            let versions = tool.retained_versions(old_versions, plan.version.clone())
+            let executable_path = tool.binary_path(paths.clone(), plan.name.clone(), plan.version.clone(), d.binary.clone())
+            tool.sync_aliases(paths.clone(), old_aliases, approved.clone(), executable_path, plan.desktop)?
+            let description = if job.entry is .Some(e) { e.description.clone() } else { "".clone() }
+            if plan.desktop {
+                tool.activate_desktop(paths.clone(), plan.name.clone(), plan.version.clone(), d.binary.clone(), description.clone())?
+            }
+            let pkg = tool.PackageState {
+                name: plan.name.clone(),
+                repo: job.target.project.clone(),
+                source: job.target.source.clone(),
+                current: plan.version.clone(),
+                versions: versions.clone(),
+                binary: d.binary.clone(),
+                kind: if plan.desktop { "desktop".clone() } else { "".clone() },
+                description: description,
+                aliases: approved,
+            }
+            let next_state = tool.replace_package(state_now, pkg)
+            tool.prune_dirs(paths.clone(), plan.name.clone(), versions)?
+            tool.save_state(paths.clone(), next_state)?
+            std.sys.Stdio.write_out("${tool.paint_cyan(plan.name.clone())}: ${tool.paint_dim("updated to".clone())} ${tool.paint_yellow(tool.display_version(plan.version.clone()))}\n")?
         }
         if had_error {
             return 1
@@ -844,17 +966,17 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let entries = tool.registry_matches(registry, query)
     if entries.is_empty() {
         if query.is_empty() {
-            std.sys.Stdio.write_out("${tool.paint_yellow("registry is empty".clone())}\n")?
+            std.sys.Stdio.write_out("registry is empty\n")?
         } else {
-            std.sys.Stdio.write_out("${tool.paint_yellow("no registry packages match".clone())} ${tool.paint_cyan("${query}".clone())}\n")?
+            std.sys.Stdio.write_out("no registry packages match '$query'\n")?
         }
         return 0
     }
     std.sys.Stdio.write_out(
-        "${tool.paint_bold("${tool.pad_right("NAME", 22)} ${tool.pad_right("SOURCE", 10)} ${tool.pad_right("VERSION", 10)} ${tool.pad_right("REPO", 30)} ${tool.pad_right("STATUS", 10)} DESCRIPTION".clone())}\n"
+        "${tool.pad_right("NAME", 22)} ${tool.pad_right("SOURCE", 10)} ${tool.pad_right("VERSION", 10)} ${tool.pad_right("REPO", 30)} ${tool.pad_right("STATUS", 10)} DESCRIPTION\n"
     )?
     for entry in entries {
-        let status = if tool.package_installed(state, entry.name) { tool.paint_green("installed".clone()) } else { "".clone() }
+        let status = if tool.package_installed(state, entry.name) { tool.paint_dim("installed".clone()) } else { "".clone() }
         std.sys.Stdio.write_out(
             "${tool.paint_cyan(tool.pad_right(entry.name, 22))} ${tool.paint_dim(tool.pad_right(entry.source, 10))} ${tool.paint_yellow(tool.pad_right(tool.display_version(entry.version), 10))} ${tool.paint_dim(tool.pad_right(entry.repo, 30))} ${tool.pad_right(status, 10)} ${entry.description}\n"
         )?
@@ -1325,7 +1447,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     }
     let next_state = tool.replace_package(state, updated)
     tool.save_state(paths, next_state)?
-    std.sys.Stdio.write_out("${tool.paint_cyan(pkg.name.clone())}: ${tool.paint_green("rolled back to".clone())} ${tool.paint_yellow(tool.display_version(version))}\n")?
+    std.sys.Stdio.write_out("${tool.paint_cyan(pkg.name.clone())}: ${tool.paint_dim("rolled back to".clone())} ${tool.paint_yellow(tool.display_version(version))}\n")?
     0
 }
 
@@ -1352,7 +1474,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     std.sys.Fs.remove_tree(tool.package_root(paths.clone(), name.clone()))?
     let next_state = tool.remove_package(state, name.clone())
     tool.save_state(paths, next_state)?
-    std.sys.Stdio.write_out("${tool.paint_green("removed".clone())} ${tool.paint_cyan(name.clone())}\n")?
+    std.sys.Stdio.write_out("${tool.paint_dim("removed".clone())} ${tool.paint_cyan(name.clone())}\n")?
     0
 }
 
