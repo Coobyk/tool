@@ -2,6 +2,42 @@ namespace tool
 
 const VERSION: str = "0.1.23"
 
+fn color_enabled() -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.is_tty(1)
+}
+
+fn paint(text: str, code: str) -> str needs { std.sys.Stdio } {
+    if tool.color_enabled() {
+        "\x1b[${code}m${text}\x1b[0m"
+    } else {
+        text.clone()
+    }
+}
+
+fn paint_bold(text: str) -> str needs { std.sys.Stdio } {
+    tool.paint(text, "1".clone())
+}
+
+fn paint_cyan(text: str) -> str needs { std.sys.Stdio } {
+    tool.paint(text, "36".clone())
+}
+
+fn paint_green(text: str) -> str needs { std.sys.Stdio } {
+    tool.paint(text, "32".clone())
+}
+
+fn paint_yellow(text: str) -> str needs { std.sys.Stdio } {
+    tool.paint(text, "33".clone())
+}
+
+fn paint_red(text: str) -> str needs { std.sys.Stdio } {
+    tool.paint(text, "31".clone())
+}
+
+fn paint_dim(text: str) -> str needs { std.sys.Stdio } {
+    tool.paint(text, "2".clone())
+}
+
 fn display_version(value: str) -> str {
     if value.is_empty() {
         return ""
@@ -281,7 +317,7 @@ fn print_installed(paths: tool.Paths, state: tool.State) needs { std.sys.Stdio }
         return
     }
     for pkg in state.packages {
-        std.sys.Stdio.write_out("${pkg.name}  ${tool.display_version(pkg.current)}  ${pkg.repo}\n")?
+        std.sys.Stdio.write_out("${tool.paint_cyan(pkg.name.clone())}  ${tool.paint_yellow(tool.display_version(pkg.current))}  ${tool.paint_dim(pkg.repo.clone())}\n")?
     }
 }
 
@@ -478,9 +514,9 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
             )?
         }
         if updating {
-            std.sys.Stdio.write_out("${name}: already up to date (${tool.display_version(release.tag.clone())})\n")?
+            std.sys.Stdio.write_out("${tool.paint_cyan(name.clone())}: ${tool.paint_dim("already up to date".clone())} (${tool.paint_yellow(tool.display_version(release.tag.clone()))})\n")?
         } else {
-            std.sys.Stdio.write_out("${name}: already installed (${tool.display_version(release.tag.clone())})\n")?
+            std.sys.Stdio.write_out("${tool.paint_cyan(name.clone())}: ${tool.paint_dim("already installed".clone())} (${tool.paint_yellow(tool.display_version(release.tag.clone()))})\n")?
         }
         return 0
     }
@@ -560,9 +596,9 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     tool.save_state(paths, next_state)?
 
     if updating {
-        std.sys.Stdio.write_out("${name}: updated to ${tool.display_version(release.tag.clone())}\n")?
+        std.sys.Stdio.write_out("${tool.paint_cyan(name.clone())}: ${tool.paint_green("updated to".clone())} ${tool.paint_yellow(tool.display_version(release.tag.clone()))}\n")?
     } else {
-        std.sys.Stdio.write_out("installed ${name} ${tool.display_version(release.tag.clone())} -> ${paths.bin}/${name}\n")?
+        std.sys.Stdio.write_out("${tool.paint_green("installed".clone())} ${tool.paint_cyan(name.clone())} ${tool.paint_yellow(tool.display_version(release.tag.clone()))} ${tool.paint_dim("->".clone())} ${tool.paint_dim("${paths.bin}/${name}".clone())}\n")?
     }
     0
 }
@@ -694,7 +730,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
             let check = checks[k]
             let index = request_jobs[k]
             if check.failed {
-                std.sys.Stdio.write_out("${jobs[index].name}: could not check for updates\n")?
+                std.sys.Stdio.write_out("${tool.paint_yellow(jobs[index].name.clone())}: ${tool.paint_red("could not check for updates".clone())}\n")?
                 had_error = true
             } else {
                 prefetched[index] = check.release.clone()
@@ -818,9 +854,9 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         "${tool.pad_right("NAME", 22)} ${tool.pad_right("SOURCE", 10)} ${tool.pad_right("VERSION", 10)} ${tool.pad_right("REPO", 30)} ${tool.pad_right("STATUS", 10)} DESCRIPTION\n"
     )?
     for entry in entries {
-        let status = if tool.package_installed(state, entry.name) { "installed" } else { "" }
+        let status = if tool.package_installed(state, entry.name) { tool.paint_green("installed".clone()) } else { "".clone() }
         std.sys.Stdio.write_out(
-            "${tool.pad_right(entry.name, 22)} ${tool.pad_right(entry.source, 10)} ${tool.pad_right(tool.display_version(entry.version), 10)} ${tool.pad_right(entry.repo, 30)} ${tool.pad_right(status, 10)} ${entry.description}\n"
+            "${tool.paint_cyan(tool.pad_right(entry.name, 22))} ${tool.paint_dim(tool.pad_right(entry.source, 10))} ${tool.paint_yellow(tool.pad_right(tool.display_version(entry.version), 10))} ${tool.paint_dim(tool.pad_right(entry.repo, 30))} ${tool.pad_right(status, 10)} ${entry.description}\n"
         )?
     }
     0
@@ -1220,8 +1256,11 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     }
     let pkg = if index is .Some(at) { state.packages[at].clone() } else { fail tool.ToolError.Message { text: "missing package" } }
     for version in pkg.versions {
-        let marker = if version == pkg.current { "*" } else { " " }
-        std.sys.Stdio.write_out("$marker ${tool.display_version(version)}\n")?
+        if version == pkg.current {
+            std.sys.Stdio.write_out("${tool.paint_green("*".clone())} ${tool.paint_green(tool.display_version(version.clone()))}\n")?
+        } else {
+            std.sys.Stdio.write_out("  ${tool.paint_dim(tool.display_version(version.clone()))}\n")?
+        }
     }
     0
 }
@@ -1341,7 +1380,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         return 0
     }
     if command == "--version" || command == "version" {
-        std.sys.Stdio.write_out("tool ${tool.display_version(tool.VERSION.clone())}\n")?
+        std.sys.Stdio.write_out("${tool.paint_bold("tool".clone())} ${tool.paint_cyan(tool.display_version(tool.VERSION.clone()))}\n")?
         return 0
     }
     let rest = args.slice(1, args.len())
@@ -1380,7 +1419,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
 }
 
 fn print_error(text: str) needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln(text)
+    std.sys.Stdio.eprintln(tool.paint_red(text.clone()))
 }
 
 pub fn main() -> u8 {
