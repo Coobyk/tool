@@ -1257,7 +1257,7 @@ fails { std.sys.IoError } {
             cols,
             message,
         )
-        std.sys.Stdio.write_out(frame)?
+        std.sys.Stdio.write_out(frame.replace("\n", "\r\n"))?
 
         let input = std.bytes.Bytes.new()
         let n = std.sys.Stdio.read_in_max(mut input, 8)?
