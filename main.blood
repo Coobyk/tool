@@ -838,6 +838,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
             })
         }
         let done = std.tasks.par_map(plans.view_of(), { plan => tool.run_update_plan(plan) })
+        let updated: u64 = 0
         for d in done {
             let plan = plans[d.index]
             let job = jobs[plan.job]
@@ -873,10 +874,14 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
             let next_state = tool.replace_package(state_now, pkg)
             tool.prune_dirs(paths.clone(), plan.name.clone(), versions)?
             tool.save_state(paths.clone(), next_state)?
+            updated += 1
             std.sys.Stdio.write_out("${tool.paint_cyan(plan.name.clone())}: ${tool.paint_dim("updated to".clone())} ${tool.paint_yellow(tool.display_version(plan.version.clone()))}\n")?
         }
         if had_error {
             return 1
+        }
+        if updated == 0 {
+            std.sys.Stdio.write_out("${tool.paint_dim("all packages are up to date".clone())} ${tool.paint_dim("(${jobs.len()})".clone())}\n")?
         }
         return 0
     }
