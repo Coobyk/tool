@@ -1,6 +1,6 @@
 namespace tool
 
-const VERSION: str = "0.1.28"
+const VERSION: str = "0.1.29"
 
 fn color_enabled() -> bool needs { std.sys.Stdio } {
     std.sys.Stdio.is_tty(1)
