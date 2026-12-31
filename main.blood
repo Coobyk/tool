@@ -646,7 +646,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
 }
 
 fn self_update(paths: tool.Paths) -> bool
-needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, http.Client }
+needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, http.Client, std.sys.Clock }
 fails { tool.ToolError, std.sys.IoError, std.json.Bad } {
     let registry = tool.fetch_registry()?
     let pinned: Option<str> = .None
@@ -778,7 +778,7 @@ fn check_release(request: tool.ReleaseRequest) -> tool.UpdateCheck needs { http.
     }
 }
 
-fn request_review_if_newer(name: str, target: tool.Target, pin: Option<str>) -> bool needs { http.Client, std.sys.Env, std.sys.Stdio } {
+fn request_review_if_newer(name: str, target: tool.Target, pin: Option<str>) -> bool needs { http.Client, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
     if target.source != "github" {
         return false
     }
@@ -794,16 +794,33 @@ fn request_review_if_newer(name: str, target: tool.Target, pin: Option<str>) -> 
     if !tool.version_gt(latest.tag.clone(), pin_tag) {
         return false
     }
+    let repo = target.project.clone()
     let state = try {
-        let result = tool.request_review(name.clone())?
+        let result = tool.request_review(name.clone(), repo.clone())?
         result.status
     } catch {
         _ => "".clone()
+    }
+    if state == "ci_in_progress" {
+        let _ = std.sys.Stdio.write_out("${tool.paint_cyan(name.clone())}: ${tool.paint_dim("waiting for release CI to finish for".clone())} ${tool.paint_yellow(tool.display_version(latest.tag.clone()))}\n") catch { _ => () }
+        let attempts: u64 = 0
+        while state == "ci_in_progress" && attempts < 60 {
+            std.time.sleep(std.time.seconds(10))
+            attempts += 1
+            state = try {
+                let result = tool.request_review(name.clone(), repo.clone())?
+                result.status
+            } catch {
+                _ => "".clone()
+            }
+        }
     }
     let label = if state == "in_progress" {
         "review in progress for".clone()
     } else if state == "queued" {
         "review requested for".clone()
+    } else if state == "ci_in_progress" {
+        "release CI is still in progress for".clone()
     } else {
         "newer release available".clone()
     }
@@ -811,7 +828,7 @@ fn request_review_if_newer(name: str, target: tool.Target, pin: Option<str>) -> 
     true
 }
 
-fn update_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, http.Client }
+fn update_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, http.Client, std.sys.Clock }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let _ = tool.self_update(paths.clone())?
     let state = tool.load_state(paths)?
@@ -1399,7 +1416,7 @@ fails { std.sys.IoError } {
 }
 
 fn tui_execute_action(paths: tool.Paths, action: tool.TuiAction) -> u8
-needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, http.Client }
+needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, http.Client, std.sys.Clock }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     match action {
         .Quit => 0,
@@ -1423,7 +1440,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
 }
 
 fn tui_command(paths: tool.Paths) -> u8
-needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Tty, std.tasks.Tasks, http.Client }
+needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Tty, std.tasks.Tasks, http.Client, std.sys.Clock }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
         fail tool.ToolError.Message { text: "`tool tui` requires an interactive terminal" }
@@ -1581,7 +1598,7 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     0
 }
 
-pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Tty, std.tasks.Tasks, http.Client }
+pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Tty, std.tasks.Tasks, http.Client, std.sys.Clock }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let paths = tool.paths()?
     let has_config = std.sys.Fs.exists(paths.config.clone())?

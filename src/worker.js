@@ -124,6 +124,42 @@ async function reviewInProgress(name, env) {
   );
 }
 
+async function ciInProgress(repo, env) {
+  const headers = {
+    Accept: "application/vnd.github+json",
+    Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+    "User-Agent": "tool-registry",
+  };
+  const releaseResponse = await fetch(`${GITHUB_API}/repos/${repo}/releases/latest`, { headers });
+  if (!releaseResponse.ok) {
+    return false;
+  }
+  const release = await releaseResponse.json();
+  if (!release.tag_name) {
+    return false;
+  }
+  const commitResponse = await fetch(
+    `${GITHUB_API}/repos/${repo}/commits/${encodeURIComponent(release.tag_name)}`,
+    { headers },
+  );
+  if (!commitResponse.ok) {
+    return false;
+  }
+  const commit = await commitResponse.json();
+  if (!commit.sha) {
+    return false;
+  }
+  const runsResponse = await fetch(
+    `${GITHUB_API}/repos/${repo}/actions/runs?head_sha=${commit.sha}&per_page=20`,
+    { headers },
+  );
+  if (!runsResponse.ok) {
+    return false;
+  }
+  const runs = await runsResponse.json();
+  return (runs.workflow_runs || []).some((run) => run.status !== "completed");
+}
+
 async function reviewRegistry(request, env) {
   if (request.method !== "POST") {
     return jsonError(405, "method not allowed");
@@ -140,8 +176,15 @@ async function reviewRegistry(request, env) {
   if (!PACKAGE_NAME.test(name)) {
     return jsonError(400, "invalid package name");
   }
+  const repo = cleanField(payload.repo);
+  if (repo && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+    return jsonError(400, "repo must look like owner/repo");
+  }
   if (!env.GITHUB_TOKEN) {
     return jsonError(500, "reviews are not configured");
+  }
+  if (repo && (await ciInProgress(repo, env))) {
+    return Response.json({ ok: true, status: "ci_in_progress", message: "release CI is still running" });
   }
   if (await reviewInProgress(name, env)) {
     return Response.json({ ok: true, status: "in_progress", message: "review already in progress" });
