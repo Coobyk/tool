@@ -788,6 +788,7 @@ fn check_release(request: tool.ReleaseRequest) -> tool.UpdateCheck needs { http.
 struct ReviewOutcome {
     newer: bool,
     approved: bool,
+    blocked: bool,
 }
 
 fn review_progress_update(name: str, tag: str, state: str, elapsed: u64, final: bool) needs { std.sys.Stdio } {
@@ -814,7 +815,7 @@ fn review_progress_update(name: str, tag: str, state: str, elapsed: u64, final: 
 }
 
 fn review_and_wait(name: str, target: tool.Target, pin: Option<str>) -> tool.ReviewOutcome needs { http.Client, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
-    let none = tool.ReviewOutcome { newer: false, approved: false }
+    let none = tool.ReviewOutcome { newer: false, approved: false, blocked: false }
     if target.source != "github" {
         return none
     }
@@ -854,14 +855,14 @@ fn review_and_wait(name: str, target: tool.Target, pin: Option<str>) -> tool.Rev
     }
     if !requested {
         tool.review_progress_update(name.clone(), tag.clone(), "pending".clone(), 0, true)
-        return tool.ReviewOutcome { newer: true, approved: false }
+        return tool.ReviewOutcome { newer: true, approved: false, blocked: false }
     }
     if state == "" {
         let _ = std.sys.Stdio.write_out("${tool.paint_cyan(name.clone())}: ${tool.paint_red("could not request a review".clone())} ${tool.paint_yellow(tool.display_version(tag.clone()))}\n") catch { _ => () }
-        return tool.ReviewOutcome { newer: true, approved: false }
+        return tool.ReviewOutcome { newer: true, approved: false, blocked: false }
     }
     if state == "approved" {
-        return tool.ReviewOutcome { newer: true, approved: true }
+        return tool.ReviewOutcome { newer: true, approved: true, blocked: false }
     }
     let elapsed: u64 = 0
     let poll_attempts: u64 = 0
@@ -907,8 +908,9 @@ fn review_and_wait(name: str, target: tool.Target, pin: Option<str>) -> tool.Rev
         }
     }
     let approved = status == "approved"
+    let blocked = status == "blocked"
     tool.review_progress_update(name.clone(), tag.clone(), status.clone(), elapsed, true)
-    tool.ReviewOutcome { newer: true, approved: approved }
+    tool.ReviewOutcome { newer: true, approved: approved, blocked: blocked }
 }
 
 fn update_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, http.Client, std.sys.Clock }
@@ -959,8 +961,10 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
             }
         }
         let pending_reviews: Vec<bool> = []
+        let blocked_reviews: Vec<bool> = []
         for i in 0..jobs.len() {
             pending_reviews.push(false)
+            blocked_reviews.push(false)
         }
         for i in 0..jobs.len() {
             let outcome = tool.review_and_wait(jobs[i].name.clone(), jobs[i].target.clone(), jobs[i].pin.clone())
@@ -968,7 +972,11 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
                 continue
             }
             if !outcome.approved {
-                pending_reviews[i] = true
+                if outcome.blocked {
+                    blocked_reviews[i] = true
+                } else {
+                    pending_reviews[i] = true
+                }
                 continue
             }
             let fresh = tool.fetch_registry()?
@@ -1066,18 +1074,24 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         if had_error {
             return 1
         }
-        if updated == 0 {
-            let pending_count: u64 = 0
-            for pending in pending_reviews {
-                if pending {
-                    pending_count += 1
-                }
+        let pending_count: u64 = 0
+        let blocked_count: u64 = 0
+        for i in 0..pending_reviews.len() {
+            if pending_reviews[i] {
+                pending_count += 1
             }
-            if pending_count > 0 {
-                std.sys.Stdio.write_out("${tool.paint_dim("review requested for".clone())} ${tool.paint_yellow("${pending_count}".clone())} ${tool.paint_dim("package(s); run tool update again once the review completes".clone())}\n")?
-            } else {
-                std.sys.Stdio.write_out("${tool.paint_dim("all packages are up to date".clone())} ${tool.paint_dim("(${jobs.len()})".clone())}\n")?
+            if blocked_reviews[i] {
+                blocked_count += 1
             }
+        }
+        if blocked_count > 0 {
+            std.sys.Stdio.write_out("${tool.paint_yellow("${blocked_count}".clone())} ${tool.paint_dim("review(s) blocked; check the review run for details".clone())}\n")?
+        }
+        if pending_count > 0 {
+            std.sys.Stdio.write_out("${tool.paint_yellow("${pending_count}".clone())} ${tool.paint_dim("review(s) still in progress; run tool update again".clone())}\n")?
+        }
+        if updated == 0 && pending_count == 0 && blocked_count == 0 {
+            std.sys.Stdio.write_out("${tool.paint_dim("all packages are up to date".clone())} ${tool.paint_dim("(${jobs.len()})".clone())}\n")?
         }
         return 0
     }
