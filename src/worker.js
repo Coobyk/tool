@@ -100,9 +100,9 @@ async function submitRegistry(request, env) {
   return Response.json({ ok: true, message: "submission queued" });
 }
 
-async function reviewInProgress(name, env) {
+async function latestReviewRun(name, env) {
   const response = await fetch(
-    `${GITHUB_API}/repos/${REGISTRY_REPO}/actions/workflows/auto-release.yml/runs?per_page=20`,
+    `${GITHUB_API}/repos/${REGISTRY_REPO}/actions/workflows/auto-release.yml/runs?per_page=30`,
     {
       headers: {
         Accept: "application/vnd.github+json",
@@ -112,16 +112,41 @@ async function reviewInProgress(name, env) {
     },
   );
   if (!response.ok) {
-    return false;
+    return null;
   }
   const data = await response.json();
   const marker = `(${name})`;
-  return (data.workflow_runs || []).some(
-    (run) =>
-      ACTIVE_RUN_STATUSES.has(run.status) &&
-      typeof run.display_title === "string" &&
-      run.display_title.includes(marker),
+  return (
+    (data.workflow_runs || []).find(
+      (run) => typeof run.display_title === "string" && run.display_title.includes(marker),
+    ) || null
   );
+}
+
+async function reviewInProgress(name, env) {
+  const run = await latestReviewRun(name, env);
+  return run !== null && ACTIVE_RUN_STATUSES.has(run.status);
+}
+
+async function reviewStatus(url, env) {
+  const name = cleanField(url.searchParams.get("name"));
+  if (!PACKAGE_NAME.test(name)) {
+    return jsonError(400, "invalid package name");
+  }
+  if (!env.GITHUB_TOKEN) {
+    return jsonError(500, "reviews are not configured");
+  }
+  const run = await latestReviewRun(name, env);
+  if (!run) {
+    return Response.json({ ok: true, status: "idle", run_url: "" });
+  }
+  let status = "queued";
+  if (run.status === "in_progress") {
+    status = "in_progress";
+  } else if (run.status === "completed") {
+    status = run.conclusion === "success" ? "approved" : "blocked";
+  }
+  return Response.json({ ok: true, status, run_url: run.html_url || "" });
 }
 
 async function ciInProgress(repo, env) {
@@ -219,6 +244,9 @@ export default {
       return submitRegistry(request, env);
     }
     if (url.pathname === "/registry/review") {
+      if (request.method === "GET") {
+        return reviewStatus(url, env);
+      }
       return reviewRegistry(request, env);
     }
     if (url.pathname === "/github" || url.pathname.startsWith("/github/")) {

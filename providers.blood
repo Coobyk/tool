@@ -470,6 +470,13 @@ pub fn request_review(name: str, repo: str) -> tool.ReviewRequestResult needs { 
     std.json.decode<tool.ReviewRequestResult>(text)?
 }
 
+/// Reads the current review status for a package from the tool worker.
+pub fn review_status(name: str) -> tool.ReviewRequestResult needs { http.Client, std.sys.Env } fails { tool.ToolError, std.json.Bad } {
+    let url = "${tool.app_url()}/registry/review?name=${name}"
+    let text = tool.fetch_text(url, "review".clone(), "application/json")?
+    std.json.decode<tool.ReviewRequestResult>(text)?
+}
+
 /// Resolves one release from the selected forge. Versions are always read live
 /// from the provider so newly published releases are immediately available.
 pub fn fetch_release(target: tool.Target, version: Option<str>) -> tool.Release needs { http.Client, std.sys.Env } fails { tool.ToolError, std.json.Bad } {
@@ -500,9 +507,70 @@ fn auth_allowed_for(url: str, source: str) -> bool {
     }
 }
 
-pub fn download_asset_with(url: str, source: str, token: Option<str>) -> Vec<u8> needs { http.Client } fails { tool.ToolError } {
-    let req = http.ClientRequest.get(url).with_max_response_bytes(256 * 1024 * 1024)
-    let authed = match token {
+fn env_download_token(source: str) -> Option<str> needs { std.sys.Env } {
+    if source == "github" {
+        if std.sys.Env.var("GITHUB_TOKEN") is .Some(value) {
+            if value.len() > 0 {
+                return Option.Some(value)
+            }
+        }
+        std.sys.Env.var("GH_TOKEN")
+    } else if source == "gitlab" {
+        std.sys.Env.var("GITLAB_TOKEN")
+    } else if source == "gitcafe" {
+        std.sys.Env.var("GITCAFE_TOKEN")
+    } else {
+        Option.None
+    }
+}
+
+fn format_download_bytes(value: u64) -> str {
+    if value >= 1024 * 1024 * 1024 {
+        "${value / (1024 * 1024 * 1024)} GB"
+    } else if value >= 1024 * 1024 {
+        "${value / (1024 * 1024)} MB"
+    } else if value >= 1024 {
+        "${value / 1024} KB"
+    } else {
+        "${value} B"
+    }
+}
+
+fn download_progress(label: str, received: u64, total: Option<u64>, final: bool) needs { std.sys.Stdio } {
+    let line = if total is .Some(size) && size > 0 {
+        let clamped = if received > size { size } else { received }
+        let pct = clamped * 100 / size
+        let width: u64 = 24
+        let filled = pct * width / 100
+        let bar = ""
+        let i: u64 = 0
+        while i < width {
+            if i < filled {
+                bar.push("█".clone())
+            } else {
+                bar.push("░".clone())
+            }
+            i += 1
+        }
+        "${tool.paint_cyan(label.clone())} ${tool.paint_dim("[".clone())}${bar}${tool.paint_dim("]".clone())} ${tool.paint_yellow("${pct}%".clone())} ${tool.paint_dim(format_download_bytes(received.clone()))}"
+    } else {
+        "${tool.paint_cyan(label.clone())} ${tool.paint_dim("downloading".clone())} ${tool.paint_yellow(format_download_bytes(received.clone()))}"
+    }
+    if final {
+        let _ = std.sys.Stdio.write_out("\r${line}\x1b[K\n") catch { _ => () }
+    } else if std.sys.Stdio.is_tty(1) {
+        let _ = std.sys.Stdio.write_out("\r${line}\x1b[K") catch { _ => () }
+    }
+}
+
+fn download_request(url: str, source: str, token: Option<str>) -> http.ClientRequest fails { tool.ToolError } {
+    let req = http.ClientRequest.get(url.clone()).with_max_response_bytes(256 * 1024 * 1024)
+    let req = try {
+        req.with_header("User-Agent", "tool")?
+    } catch {
+        _ => fail tool.ToolError.Message { text: "invalid User-Agent header" }
+    }
+    match token {
         Option.Some(value) => {
             if tool.auth_allowed_for(url.clone(), source.clone()) {
                 if source == "gitlab" {
@@ -524,27 +592,94 @@ pub fn download_asset_with(url: str, source: str, token: Option<str>) -> Vec<u8>
         }
         Option.None => req,
     }
-    let resp = tool.execute_client(authed)?
-    if resp.status < 200 || resp.status >= 300 {
-        fail tool.ToolError.Message { text: "download failed with HTTP ${resp.status}" }
+}
+
+fn close_body_quiet(move body: http.BodyHandle) needs { http.Client } {
+    let _ = try {
+        http.Client.close_body(move body)?
+        true
+    } catch {
+        _ => false
     }
+}
+
+pub fn download_asset_with(url: str, source: str, token: Option<str>, label: str) -> Vec<u8> needs { http.Client, std.sys.Stdio } fails { tool.ToolError } {
+    let current = url.clone()
     let out = std.bytes.Bytes.new()
-    out.push_bytes(resp.bytes())
+    let redirects: u64 = 0
+    let finished = false
+    let want_progress = !label.is_empty()
+    while !finished {
+        let req = tool.download_request(current.clone(), source.clone(), token.clone())?
+        let opened = try {
+            http.Client.open(req)?
+        } catch {
+            err => fail tool.ToolError.Message { text: http.ClientError.describe(err) }
+        }
+        let (status, headers, body) = http.OpenedResponse.into_parts(move opened)
+        if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
+            let location = headers.get("location")
+            tool.close_body_quiet(move body)
+            if redirects >= 10 {
+                fail tool.ToolError.Message { text: "too many redirects" }
+            }
+            match location {
+                Option.Some(next) => {
+                    redirects += 1
+                    current = next.clone()
+                    continue
+                }
+                Option.None => fail tool.ToolError.Message { text: "redirect without a Location header" }
+            }
+        }
+        if status < 200 || status >= 300 {
+            tool.close_body_quiet(move body)
+            fail tool.ToolError.Message { text: "download failed with HTTP ${status}" }
+        }
+        let total: Option<u64> = match headers.get("content-length") {
+            Option.Some(value) => try {
+                Option.Some(std.num.parse_u64(value.trim())?)
+            } catch {
+                _ => Option.None
+            },
+            Option.None => Option.None,
+        }
+        if want_progress {
+            tool.download_progress(label.clone(), 0, total.clone(), false)
+        }
+        let done = false
+        let read_failed = false
+        let read_error = "".clone()
+        while !done && !read_failed {
+            match (try http.Client.read_body(mut body, 256 * 1024)) {
+                .Ok(chunk) => {
+                    if chunk.data.len() > 0 {
+                        out.push_bytes(chunk.data.view_of())
+                    }
+                    done = chunk.done
+                    if want_progress {
+                        tool.download_progress(label.clone(), out.len(), total.clone(), false)
+                    }
+                },
+                .Err(err) => {
+                    read_failed = true
+                    read_error = http.ClientError.describe(err).clone()
+                },
+            }
+        }
+        tool.close_body_quiet(move body)
+        if read_failed {
+            fail tool.ToolError.Message { text: read_error.clone() }
+        }
+        if want_progress {
+            tool.download_progress(label.clone(), out.len(), total.clone(), true)
+        }
+        finished = true
+    }
     std.bytes.Bytes.into_vec(move out)
 }
 
-pub fn download_asset(url: str, source: str) -> Vec<u8> needs { http.Client, std.sys.Env } fails { tool.ToolError } {
-    let req = http.ClientRequest.get(url).with_max_response_bytes(256 * 1024 * 1024)
-    let authed = if tool.auth_allowed_for(url.clone(), source.clone()) {
-        tool.apply_auth(req, source)?
-    } else {
-        req
-    }
-    let resp = tool.execute_client(authed)?
-    if resp.status < 200 || resp.status >= 300 {
-        fail tool.ToolError.Message { text: "download failed with HTTP ${resp.status}" }
-    }
-    let out = std.bytes.Bytes.new()
-    out.push_bytes(resp.bytes())
-    std.bytes.Bytes.into_vec(move out)
+pub fn download_asset(url: str, source: str, label: str) -> Vec<u8> needs { http.Client, std.sys.Env, std.sys.Stdio } fails { tool.ToolError } {
+    let token = tool.env_download_token(source.clone())
+    tool.download_asset_with(url, source, token, label)?
 }
