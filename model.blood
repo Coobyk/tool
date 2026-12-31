@@ -98,6 +98,16 @@ pub struct Registry {
 
 pub const DEFAULT_REGISTRY_URL: str = "https://raw.githubusercontent.com/Coobyk/registry/main/registry.json"
 pub const DEFAULT_GITHUB_API: str = "https://tool.coobyk.com/github"
+pub const DEFAULT_APP_URL: str = "https://tool.coobyk.com"
+
+pub fn app_url() -> str needs { std.sys.Env } {
+    let raw = std.sys.Env.var("TOOL_APP_URL") ?? tool.DEFAULT_APP_URL.clone()
+    if raw.ends_with("/") {
+        raw[0..raw.len() - 1].clone()
+    } else {
+        raw
+    }
+}
 
 pub fn default_config() -> tool.Config {
     tool.Config { default_source: "github".clone(), username: tool.GITHUB_OWNER.clone() }

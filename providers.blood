@@ -443,6 +443,33 @@ pub fn fetch_registry() -> tool.Registry needs { http.Client, std.sys.Env } fail
     std.json.decode<tool.Registry>(text)?
 }
 
+@derive(std.Json)
+pub struct ReviewRequestResult {
+    @std.Json(default)
+    pub status: str
+    @std.Json(default)
+    pub message: str
+}
+
+/// Asks the tool worker to queue an on-demand registry review for a package.
+pub fn request_review(name: str) -> tool.ReviewRequestResult needs { http.Client, std.sys.Env } fails { tool.ToolError, std.json.Bad } {
+    let req = http.ClientRequest.post("${tool.app_url()}/registry/review")
+    let req = try {
+        req.with_header("Accept", "application/json")?
+    } catch {
+        _ => fail tool.ToolError.Message { text: "invalid Accept header" }
+    }
+    let req = try {
+        req.with_header("User-Agent", "tool")?
+    } catch {
+        _ => fail tool.ToolError.Message { text: "invalid User-Agent header" }
+    }
+    let req = req.with_json_body("{\"name\":\"${name}\"}")
+    let resp = tool.execute_client(req)?
+    let text = tool.response_text(resp, "review".clone())?
+    std.json.decode<tool.ReviewRequestResult>(text)?
+}
+
 /// Resolves one release from the selected forge. Versions are always read live
 /// from the provider so newly published releases are immediately available.
 pub fn fetch_release(target: tool.Target, version: Option<str>) -> tool.Release needs { http.Client, std.sys.Env } fails { tool.ToolError, std.json.Bad } {

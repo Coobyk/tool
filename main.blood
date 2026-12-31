@@ -657,6 +657,9 @@ fails { tool.ToolError, std.sys.IoError, std.json.Bad } {
     } else {
         tool.Target { source: "github".clone(), project: "Coobyk/tool".clone() }
     }
+    if tool.request_review_if_newer("tool".clone(), target.clone(), pinned.clone()) {
+        return false
+    }
     let release = tool.fetch_release(target.clone(), pinned)?
     if !tool.version_gt(release.tag.clone(), tool.VERSION.clone()) {
         return false
@@ -775,6 +778,39 @@ fn check_release(request: tool.ReleaseRequest) -> tool.UpdateCheck needs { http.
     }
 }
 
+fn request_review_if_newer(name: str, target: tool.Target, pin: Option<str>) -> bool needs { http.Client, std.sys.Env, std.sys.Stdio } {
+    if target.source != "github" {
+        return false
+    }
+    let pin_tag = match pin {
+        Option.Some(value) => value,
+        Option.None => return false,
+    }
+    let latest = try {
+        tool.fetch_release(target.clone(), Option.None)?
+    } catch {
+        _ => return false
+    }
+    if !tool.version_gt(latest.tag.clone(), pin_tag) {
+        return false
+    }
+    let state = try {
+        let result = tool.request_review(name.clone())?
+        result.status
+    } catch {
+        _ => "".clone()
+    }
+    let label = if state == "in_progress" {
+        "review in progress for".clone()
+    } else if state == "queued" {
+        "review requested for".clone()
+    } else {
+        "newer release available".clone()
+    }
+    let _ = std.sys.Stdio.write_out("${tool.paint_cyan(name.clone())}: ${tool.paint_dim(label)} ${tool.paint_yellow(tool.display_version(latest.tag.clone()))}\n") catch { _ => () }
+    true
+}
+
 fn update_command(args: Vec<str>, paths: tool.Paths) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, http.Client }
 fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let _ = tool.self_update(paths.clone())?
@@ -822,9 +858,16 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
                 prefetched[index] = check.release.clone()
             }
         }
+        let pending_reviews: Vec<bool> = []
+        for i in 0..jobs.len() {
+            pending_reviews.push(tool.request_review_if_newer(jobs[i].name.clone(), jobs[i].target.clone(), jobs[i].pin.clone()))
+        }
         let plans: Vec<tool.UpdatePlan> = []
         for i in 0..jobs.len() {
             let job = jobs[i]
+            if pending_reviews[i] {
+                continue
+            }
             let release = match prefetched[i] {
                 Option.Some(value) => value,
                 Option.None => continue,
@@ -907,7 +950,17 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
             return 1
         }
         if updated == 0 {
-            std.sys.Stdio.write_out("${tool.paint_dim("all packages are up to date".clone())} ${tool.paint_dim("(${jobs.len()})".clone())}\n")?
+            let pending_count: u64 = 0
+            for pending in pending_reviews {
+                if pending {
+                    pending_count += 1
+                }
+            }
+            if pending_count > 0 {
+                std.sys.Stdio.write_out("${tool.paint_dim("review requested for".clone())} ${tool.paint_yellow("${pending_count}".clone())} ${tool.paint_dim("package(s); run tool update again once the review completes".clone())}\n")?
+            } else {
+                std.sys.Stdio.write_out("${tool.paint_dim("all packages are up to date".clone())} ${tool.paint_dim("(${jobs.len()})".clone())}\n")?
+            }
         }
         return 0
     }
@@ -924,6 +977,9 @@ fails { tool.ToolError, std.sys.IoError, std.Malformed, std.json.Bad } {
         let target = tool.target_from_state(pkg.clone())
         let entry = tool.registry_entry_for(registry, pkg.clone())
         let pin: Option<str> = if entry is .Some(value) { tool.registry_pin(value.clone()) } else { Option.None }
+        if tool.request_review_if_newer(pkg.name.clone(), target.clone(), pin.clone()) {
+            continue
+        }
         let _ = tool.do_install(
             paths,
             target,

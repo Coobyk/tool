@@ -2,6 +2,8 @@ const GITHUB_API = "https://api.github.com";
 const ALLOWED_PATH = /^\/repos\/[^/]+\/[^/]+\/(?:releases(?:\/.*)?|contents(?:\/.*)?)$/;
 const REGISTRY_REPO = "Coobyk/registry";
 const MAX_FIELD_LENGTH = 80;
+const PACKAGE_NAME = /^[a-z0-9][a-z0-9-]*$/;
+const ACTIVE_RUN_STATUSES = new Set(["queued", "in_progress", "waiting", "requested", "pending"]);
 
 function jsonError(status, message) {
   return new Response(JSON.stringify({ message }), {
@@ -98,11 +100,83 @@ async function submitRegistry(request, env) {
   return Response.json({ ok: true, message: "submission queued" });
 }
 
+async function reviewInProgress(name, env) {
+  const response = await fetch(
+    `${GITHUB_API}/repos/${REGISTRY_REPO}/actions/workflows/auto-release.yml/runs?per_page=20`,
+    {
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+        "User-Agent": "tool-registry",
+      },
+    },
+  );
+  if (!response.ok) {
+    return false;
+  }
+  const data = await response.json();
+  const marker = `(${name})`;
+  return (data.workflow_runs || []).some(
+    (run) =>
+      ACTIVE_RUN_STATUSES.has(run.status) &&
+      typeof run.display_title === "string" &&
+      run.display_title.includes(marker),
+  );
+}
+
+async function reviewRegistry(request, env) {
+  if (request.method !== "POST") {
+    return jsonError(405, "method not allowed");
+  }
+
+  let payload;
+  try {
+    payload = await request.json();
+  } catch {
+    return jsonError(400, "invalid JSON");
+  }
+
+  const name = cleanField(payload.name);
+  if (!PACKAGE_NAME.test(name)) {
+    return jsonError(400, "invalid package name");
+  }
+  if (!env.GITHUB_TOKEN) {
+    return jsonError(500, "reviews are not configured");
+  }
+  if (await reviewInProgress(name, env)) {
+    return Response.json({ ok: true, status: "in_progress", message: "review already in progress" });
+  }
+
+  const response = await fetch(`${GITHUB_API}/repos/${REGISTRY_REPO}/dispatches`, {
+    method: "POST",
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+      "User-Agent": "tool-registry",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      event_type: "review-package",
+      client_payload: { name },
+    }),
+  });
+
+  if (response.status !== 204) {
+    const detail = await response.text();
+    return jsonError(502, `could not queue review (${response.status}): ${detail.slice(0, 200)}`);
+  }
+
+  return Response.json({ ok: true, status: "queued", message: "review queued" });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/registry/submit") {
       return submitRegistry(request, env);
+    }
+    if (url.pathname === "/registry/review") {
+      return reviewRegistry(request, env);
     }
     if (url.pathname === "/github" || url.pathname.startsWith("/github/")) {
       return proxyGitHub(request, url, env);
