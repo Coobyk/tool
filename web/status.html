@@ -46,7 +46,11 @@
   </section>
   <section>
     <h2>Recent</h2>
-    <div class="card"><table><thead><tr><th>Package</th><th>Status</th><th>Started</th><th>Run</th></tr></thead><tbody id="recent"></tbody></table></div>
+    <div class="card"><table><thead><tr><th>Package</th><th>Status</th><th>Started</th><th>Run</th><th></th></tr></thead><tbody id="recent"></tbody></table></div>
+  </section>
+  <section>
+    <h2>Selected log</h2>
+    <div class="card"><pre class="log" id="run-log">click a log link to read a run's AI log</pre></div>
   </section>
   <section>
     <h2>Packages</h2>
@@ -87,18 +91,20 @@ async function refresh() {
               <span class="step">${esc(run.step || "")}</span>
               <span class="dim">${esc(ago(run.created_at))}</span>
               <a href="${esc(run.url)}" target="_blank" rel="noopener">run ↗</a>
+              <a href="#" class="log-link" data-run="${run.id}">AI log</a>
             </div>
             ${run.log && run.log.length ? `<pre class="log">${esc(run.log.join("\n"))}</pre>` : ""}
           </div>`).join("");
     const recent = (data.runs || []).filter((run) => !(run.status === "in_progress" || run.status === "queued" || run.status === "pending"));
     document.getElementById("recent").innerHTML = recent.length === 0
-      ? '<tr><td colspan="4" class="empty">no runs yet</td></tr>'
+      ? '<tr><td colspan="5" class="empty">no runs yet</td></tr>'
       : recent.map((run) => `
           <tr>
             <td>${esc(run.package || run.title)}</td>
             <td>${badge(run)}</td>
             <td class="dim">${esc(ago(run.created_at))}</td>
             <td><a href="${esc(run.url)}" target="_blank" rel="noopener">${run.id}</a></td>
+            <td><a href="#" class="log-link" data-run="${run.id}">AI log</a></td>
           </tr>`).join("");
     document.getElementById("packages").innerHTML = (data.packages || []).map((pkg) => `
       <tr>
@@ -111,6 +117,25 @@ async function refresh() {
     document.getElementById("updated").textContent = "status unavailable — " + error.message;
   }
 }
+async function showLog(id) {
+  const logElement = document.getElementById("run-log");
+  logElement.textContent = "loading log for run " + id + "…";
+  try {
+    const response = await fetch("/status/log?id=" + encodeURIComponent(id), { cache: "no-store" });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const data = await response.json();
+    logElement.textContent = (data.log || []).join("\n") || "(no log lines yet)";
+  } catch (error) {
+    logElement.textContent = "could not load log: " + error.message;
+  }
+}
+document.addEventListener("click", (event) => {
+  const link = event.target.closest(".log-link");
+  if (!link) return;
+  event.preventDefault();
+  showLog(link.dataset.run);
+  document.getElementById("run-log").scrollIntoView({ behavior: "smooth", block: "center" });
+});
 refresh();
 setInterval(refresh, 2000);
 </script>

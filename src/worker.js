@@ -395,6 +395,21 @@ async function loadStatus(env) {
   return data;
 }
 
+async function statusLog(url, env) {
+  const id = cleanField(url.searchParams.get("id"));
+  if (!/^[0-9]+$/.test(id)) {
+    return jsonError(400, "invalid run id");
+  }
+  if (!env.GITHUB_TOKEN) {
+    return jsonError(500, "status is not configured");
+  }
+  const progress = await workflowJobProgress({ id }, env);
+  return Response.json(
+    { ok: true, step: progress.step, log: progress.lines },
+    { headers: { "Cache-Control": "no-store" } },
+  );
+}
+
 async function statusApi(env) {
   if (!env.GITHUB_TOKEN) {
     return jsonError(500, "status is not configured");
@@ -409,6 +424,9 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/status.json") {
       return statusApi(env);
+    }
+    if (url.pathname === "/status/log") {
+      return statusLog(url, env);
     }
     if (url.pathname === "/status") {
       return env.ASSETS.fetch(new Request(new URL("/status.html", url), request));
