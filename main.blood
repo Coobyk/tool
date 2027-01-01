@@ -18,20 +18,24 @@ fn paint_bold(text: str) -> str needs { std.sys.Stdio } {
     tool.paint(text, "1".clone())
 }
 
+fn paint_blood(text: str) -> str needs { std.sys.Stdio } {
+    tool.paint(text, "1;38;2;190;25;45".clone())
+}
+
 fn paint_cyan(text: str) -> str needs { std.sys.Stdio } {
-    tool.paint(text, "36".clone())
+    tool.paint_blood(text.clone())
 }
 
 fn paint_green(text: str) -> str needs { std.sys.Stdio } {
-    tool.paint(text, "32".clone())
+    tool.paint_blood(text.clone())
 }
 
 fn paint_yellow(text: str) -> str needs { std.sys.Stdio } {
-    tool.paint(text, "33".clone())
+    tool.paint_bold(text.clone())
 }
 
 fn paint_red(text: str) -> str needs { std.sys.Stdio } {
-    tool.paint(text, "31".clone())
+    tool.paint(text, "1;31".clone())
 }
 
 fn paint_dim(text: str) -> str needs { std.sys.Stdio } {
