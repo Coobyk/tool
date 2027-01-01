@@ -5,6 +5,8 @@ const MAX_FIELD_LENGTH = 80;
 const PACKAGE_NAME = /^[a-z0-9][a-z0-9-]*$/;
 const ACTIVE_RUN_STATUSES = new Set(["queued", "in_progress", "waiting", "requested", "pending"]);
 
+let statusCache = { at: 0, data: null };
+
 function jsonError(status, message) {
   return new Response(JSON.stringify({ message }), {
     status,
@@ -328,9 +330,89 @@ async function reviewRegistry(request, env) {
   return Response.json({ ok: true, status: "queued", message: "review queued" });
 }
 
+async function loadStatus(env) {
+  const now = Date.now();
+  if (statusCache.data && now - statusCache.at < 2000) {
+    return statusCache.data;
+  }
+  const headers = {
+    Accept: "application/vnd.github+json",
+    Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+    "User-Agent": "tool-registry",
+  };
+  let runs = [];
+  try {
+    const runsResponse = await fetch(
+      `${GITHUB_API}/repos/${REGISTRY_REPO}/actions/workflows/auto-release.yml/runs?per_page=25`,
+      { headers },
+    );
+    if (runsResponse.ok) {
+      const data = await runsResponse.json();
+      for (const run of data.workflow_runs || []) {
+        const packageMatch = (run.display_title || "").match(/\(([^)]+)\)/);
+        const entry = {
+          id: run.id,
+          package: packageMatch ? packageMatch[1] : "",
+          title: run.display_title || run.name || "",
+          status: run.status || "",
+          conclusion: run.conclusion || "",
+          created_at: run.created_at || "",
+          updated_at: run.updated_at || "",
+          url: run.html_url || "",
+          step: "",
+          log: [],
+        };
+        if (ACTIVE_RUN_STATUSES.has(run.status)) {
+          const progress = await workflowJobProgress(run, env);
+          entry.step = progress.step;
+          entry.log = progress.lines.slice(-30);
+        }
+        runs.push(entry);
+      }
+    }
+  } catch {
+    // Status is best-effort.
+  }
+  let packages = [];
+  try {
+    const registryResponse = await fetch(
+      "https://raw.githubusercontent.com/Coobyk/registry/main/registry.json?ts=" + now,
+    );
+    if (registryResponse.ok) {
+      const registry = await registryResponse.json();
+      packages = (registry.packages || []).map((pkg) => ({
+        name: pkg.name,
+        version: pkg.version,
+        repo: pkg.repo,
+        description: pkg.description || "",
+      }));
+    }
+  } catch {
+    // Keep package list empty if the registry cannot be loaded.
+  }
+  const data = { generated_at: new Date().toISOString(), runs, packages };
+  statusCache = { at: now, data };
+  return data;
+}
+
+async function statusApi(env) {
+  if (!env.GITHUB_TOKEN) {
+    return jsonError(500, "status is not configured");
+  }
+  return Response.json(await loadStatus(env), {
+    headers: { "Cache-Control": "no-store" },
+  });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === "/status.json") {
+      return statusApi(env);
+    }
+    if (url.pathname === "/status") {
+      return env.ASSETS.fetch(new Request(new URL("/status.html", url), request));
+    }
     if (url.pathname === "/registry/submit") {
       return submitRegistry(request, env);
     }

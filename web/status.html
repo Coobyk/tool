@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>registry status · tool</title>
+<style>
+  :root { --bg: #0d0b0c; --panel: #151214; --line: #2a2023; --text: #e8dfe1; --dim: #8a7a7e; --blood: #c81e32; --good: #d49a9f; --bad: #ff5c64; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  header { padding: 28px 32px 12px; display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: 0.02em; color: var(--blood); }
+  header a, a { color: var(--blood); text-decoration: none; }
+  header a:hover, a:hover { text-decoration: underline; }
+  .dim { color: var(--dim); }
+  main { padding: 12px 32px 48px; max-width: 1180px; }
+  section { margin-top: 26px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.12em; color: var(--dim); margin: 0 0 10px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; margin-bottom: 12px; }
+  .run-head { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+  .pkg { font-weight: 700; color: var(--blood); }
+  .badge { border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; font-size: 12px; color: var(--dim); }
+  .badge.ok { color: var(--good); border-color: #4a2a2f; }
+  .badge.bad { color: var(--bad); border-color: #5e2026; }
+  .step { color: var(--text); }
+  pre.log { margin: 10px 0 0; padding: 10px 12px; background: #0a0809; border: 1px solid var(--line); border-radius: 4px; overflow-x: auto; white-space: pre-wrap; color: var(--dim); font-size: 12px; max-height: 240px; overflow-y: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); }
+  th { color: var(--dim); font-weight: 400; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; }
+  td.version { color: var(--blood); }
+  .error { color: var(--bad); }
+  .empty { color: var(--dim); padding: 8px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>tool registry</h1>
+  <span class="dim">live review &amp; release status</span>
+  <a href="/">tool.coobyk.com</a>
+  <span class="dim" id="updated"></span>
+</header>
+<main>
+  <section>
+    <h2>Active</h2>
+    <div id="active"></div>
+  </section>
+  <section>
+    <h2>Recent</h2>
+    <div class="card"><table><thead><tr><th>Package</th><th>Status</th><th>Started</th><th>Run</th></tr></thead><tbody id="recent"></tbody></table></div>
+  </section>
+  <section>
+    <h2>Packages</h2>
+    <div class="card"><table><thead><tr><th>Name</th><th>Version</th><th>Repo</th><th>Description</th></tr></thead><tbody id="packages"></tbody></table></div>
+  </section>
+</main>
+<script>
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function ago(iso) {
+  if (!iso) return "";
+  const seconds = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  if (seconds < 60) return seconds + "s ago";
+  if (seconds < 3600) return Math.floor(seconds / 60) + "m ago";
+  return Math.floor(seconds / 3600) + "h ago";
+}
+function badge(run) {
+  if (run.status === "in_progress") return '<span class="badge">running</span>';
+  if (run.status === "queued" || run.status === "pending") return '<span class="badge">queued</span>';
+  if (run.conclusion === "success") return '<span class="badge ok">approved</span>';
+  return '<span class="badge bad">' + esc(run.conclusion || "failed") + '</span>';
+}
+async function refresh() {
+  try {
+    const response = await fetch("/status.json", { cache: "no-store" });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const data = await response.json();
+    document.getElementById("updated").textContent = "updated " + new Date(data.generated_at).toLocaleTimeString();
+    const active = (data.runs || []).filter((run) => run.status === "in_progress" || run.status === "queued" || run.status === "pending");
+    document.getElementById("active").innerHTML = active.length === 0
+      ? '<div class="empty">nothing running right now</div>'
+      : active.map((run) => `
+          <div class="card">
+            <div class="run-head">
+              <span class="pkg">${esc(run.package || run.title)}</span>
+              ${badge(run)}
+              <span class="step">${esc(run.step || "")}</span>
+              <span class="dim">${esc(ago(run.created_at))}</span>
+              <a href="${esc(run.url)}" target="_blank" rel="noopener">run ↗</a>
+            </div>
+            ${run.log && run.log.length ? `<pre class="log">${esc(run.log.join("\n"))}</pre>` : ""}
+          </div>`).join("");
+    const recent = (data.runs || []).filter((run) => !(run.status === "in_progress" || run.status === "queued" || run.status === "pending"));
+    document.getElementById("recent").innerHTML = recent.length === 0
+      ? '<tr><td colspan="4" class="empty">no runs yet</td></tr>'
+      : recent.map((run) => `
+          <tr>
+            <td>${esc(run.package || run.title)}</td>
+            <td>${badge(run)}</td>
+            <td class="dim">${esc(ago(run.created_at))}</td>
+            <td><a href="${esc(run.url)}" target="_blank" rel="noopener">${run.id}</a></td>
+          </tr>`).join("");
+    document.getElementById("packages").innerHTML = (data.packages || []).map((pkg) => `
+      <tr>
+        <td><a href="https://github.com/${esc(pkg.repo)}" target="_blank" rel="noopener">${esc(pkg.name)}</a></td>
+        <td class="version">${esc(pkg.version)}</td>
+        <td class="dim">${esc(pkg.repo)}</td>
+        <td>${esc(pkg.description)}</td>
+      </tr>`).join("");
+  } catch (error) {
+    document.getElementById("updated").textContent = "status unavailable — " + error.message;
+  }
+}
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>
