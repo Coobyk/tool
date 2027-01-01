@@ -76,7 +76,7 @@ function badge(run) {
 }
 async function refresh() {
   try {
-    const response = await fetch("/status.json", { cache: "no-store" });
+    const response = await fetch("https://tool.coobyk.com/status.json", { cache: "no-store" });
     if (!response.ok) throw new Error("HTTP " + response.status);
     const data = await response.json();
     document.getElementById("updated").textContent = "updated " + new Date(data.generated_at).toLocaleTimeString();
@@ -121,7 +121,7 @@ async function showLog(id) {
   const logElement = document.getElementById("run-log");
   logElement.textContent = "loading log for run " + id + "…";
   try {
-    const response = await fetch("/status/log?id=" + encodeURIComponent(id), { cache: "no-store" });
+    const response = await fetch("https://tool.coobyk.com/status/log?id=" + encodeURIComponent(id), { cache: "no-store" });
     if (!response.ok) throw new Error("HTTP " + response.status);
     const data = await response.json();
     logElement.textContent = (data.log || []).join("\n") || "(no log lines yet)";

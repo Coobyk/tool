@@ -396,18 +396,22 @@ async function loadStatus(env) {
 }
 
 async function statusLog(url, env) {
-  const id = cleanField(url.searchParams.get("id"));
-  if (!/^[0-9]+$/.test(id)) {
-    return jsonError(400, "invalid run id");
+  try {
+    const id = cleanField(url.searchParams.get("id"));
+    if (!/^[0-9]+$/.test(id)) {
+      return jsonError(400, "invalid run id");
+    }
+    if (!env.GITHUB_TOKEN) {
+      return jsonError(500, "status is not configured");
+    }
+    const progress = await workflowJobProgress({ id }, env);
+    return Response.json(
+      { ok: true, step: progress.step, log: progress.lines },
+      { headers: { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } },
+    );
+  } catch (error) {
+    return jsonError(500, "could not load log: " + (error?.message || "unknown error"));
   }
-  if (!env.GITHUB_TOKEN) {
-    return jsonError(500, "status is not configured");
-  }
-  const progress = await workflowJobProgress({ id }, env);
-  return Response.json(
-    { ok: true, step: progress.step, log: progress.lines },
-    { headers: { "Cache-Control": "no-store" } },
-  );
 }
 
 async function statusApi(env) {
@@ -415,7 +419,7 @@ async function statusApi(env) {
     return jsonError(500, "status is not configured");
   }
   return Response.json(await loadStatus(env), {
-    headers: { "Cache-Control": "no-store" },
+    headers: { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" },
   });
 }
 
