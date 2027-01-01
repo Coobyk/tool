@@ -795,9 +795,14 @@ struct ReviewOutcome {
     blocked: bool,
 }
 
-fn review_progress_update(name: str, tag: str, state: str, elapsed: u64, final: bool) needs { std.sys.Stdio } {
+fn review_progress_update(name: str, tag: str, state: str, elapsed: u64, step: str, final: bool) needs { std.sys.Stdio } {
     let label = tool.paint_cyan(name.clone())
     let tag_text = tool.paint_yellow(tool.display_version(tag.clone()))
+    let step_text = if step.is_empty() {
+        "".clone()
+    } else {
+        " ${tool.paint_dim("·".clone())} ${tool.paint_dim(step.clone())}"
+    }
     let line = if final {
         if state == "approved" {
             "${label}: ${tool.paint_green(tool.display_version(tag.clone()))} ${tool.paint_dim("approved".clone())}"
@@ -807,9 +812,9 @@ fn review_progress_update(name: str, tag: str, state: str, elapsed: u64, final: 
             "${label}: ${tool.paint_yellow("review still pending".clone())} ${tag_text}"
         }
     } else if state == "queued" || state == "ci_in_progress" {
-        "${label}: ${tool.paint_dim("review queued".clone())} ${tag_text} ${tool.paint_dim("(${elapsed}s)".clone())}"
+        "${label}: ${tool.paint_dim("review queued".clone())} ${tag_text}${step_text} ${tool.paint_dim("(${elapsed}s)".clone())}"
     } else {
-        "${label}: ${tool.paint_dim("reviewing".clone())} ${tag_text} ${tool.paint_dim("(${elapsed}s)".clone())}"
+        "${label}: ${tool.paint_dim("reviewing".clone())} ${tag_text}${step_text} ${tool.paint_dim("(${elapsed}s)".clone())}"
     }
     if final {
         let _ = std.sys.Stdio.write_out("\r${line}\x1b[K\n") catch { _ => () }
@@ -844,7 +849,7 @@ fn review_and_wait(name: str, target: tool.Target, pin: Option<str>) -> tool.Rev
         let result = try {
             tool.request_review(name.clone(), repo.clone())?
         } catch {
-            _ => tool.ReviewRequestResult { status: "".clone(), message: "could not request review".clone() }
+            _ => tool.ReviewRequestResult { status: "".clone(), message: "could not request review".clone(), step: "".clone(), log: [] }
         }
         state = result.status
         if state != "ci_in_progress" {
@@ -858,7 +863,7 @@ fn review_and_wait(name: str, target: tool.Target, pin: Option<str>) -> tool.Rev
         }
     }
     if !requested {
-        tool.review_progress_update(name.clone(), tag.clone(), "pending".clone(), 0, true)
+        tool.review_progress_update(name.clone(), tag.clone(), "pending".clone(), 0, "".clone(), true)
         return tool.ReviewOutcome { newer: true, approved: false, blocked: false }
     }
     if state == "" {
@@ -871,19 +876,37 @@ fn review_and_wait(name: str, target: tool.Target, pin: Option<str>) -> tool.Rev
     let elapsed: u64 = 0
     let poll_attempts: u64 = 0
     let status = state.clone()
+    let last_step = "".clone()
+    let log_seen: u64 = 0
     if std.sys.Stdio.is_tty(1) {
-        tool.review_progress_update(name.clone(), tag.clone(), status.clone(), elapsed, false)
+        tool.review_progress_update(name.clone(), tag.clone(), status.clone(), elapsed, last_step.clone(), false)
     } else {
         let _ = std.sys.Stdio.write_out("${tool.paint_cyan(name.clone())}: ${tool.paint_dim("reviewing".clone())} ${tool.paint_yellow(tool.display_version(tag.clone()))}\n") catch { _ => () }
     }
-    while status != "approved" && status != "blocked" && poll_attempts < 300 {
-        std.time.sleep(std.time.seconds(3))
-        elapsed += 3
+    while status != "approved" && status != "blocked" && poll_attempts < 900 {
+        std.time.sleep(std.time.seconds(1))
+        elapsed += 1
         poll_attempts += 1
         let result = try {
             tool.review_status(name.clone())?
         } catch {
-            _ => tool.ReviewRequestResult { status: "".clone(), message: "".clone() }
+            _ => tool.ReviewRequestResult { status: "".clone(), message: "".clone(), step: "".clone(), log: [] }
+        }
+        if result.step.len() > 0 {
+            last_step = result.step.clone()
+        }
+        let logs = result.log.clone()
+        if logs.len() > log_seen {
+            if std.sys.Stdio.is_tty(1) {
+                let _ = std.sys.Stdio.write_out("\r\x1b[K") catch { _ => () }
+            }
+            let log_index = log_seen
+            while log_index < logs.len() {
+                let log_line = logs[log_index].clone()
+                let _ = std.sys.Stdio.write_out("  ${tool.paint_dim(log_line)}\n") catch { _ => () }
+                log_index += 1
+            }
+            log_seen = logs.len()
         }
         if result.status.len() > 0 {
             status = result.status
@@ -908,12 +931,12 @@ fn review_and_wait(name: str, target: tool.Target, pin: Option<str>) -> tool.Rev
             break
         }
         if std.sys.Stdio.is_tty(1) {
-            tool.review_progress_update(name.clone(), tag.clone(), status.clone(), elapsed, false)
+            tool.review_progress_update(name.clone(), tag.clone(), status.clone(), elapsed, last_step.clone(), false)
         }
     }
     let approved = status == "approved"
     let blocked = status == "blocked"
-    tool.review_progress_update(name.clone(), tag.clone(), status.clone(), elapsed, true)
+    tool.review_progress_update(name.clone(), tag.clone(), status.clone(), elapsed, last_step.clone(), true)
     tool.ReviewOutcome { newer: true, approved: approved, blocked: blocked }
 }
 

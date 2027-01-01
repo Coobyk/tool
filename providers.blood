@@ -449,6 +449,10 @@ pub struct ReviewRequestResult {
     pub status: str
     @std.Json(default)
     pub message: str
+    @std.Json(default)
+    pub step: str
+    @std.Json(default)
+    pub log: Vec<str>
 }
 
 /// Asks the tool worker to queue an on-demand registry review for a package.

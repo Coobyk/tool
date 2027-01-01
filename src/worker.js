@@ -128,6 +128,90 @@ async function reviewInProgress(name, env) {
   return run !== null && ACTIVE_RUN_STATUSES.has(run.status);
 }
 
+function relevantLogLines(raw) {
+  const lines = [];
+  let seenRun = false;
+  let started = false;
+  for (const entry of raw.split(/\r?\n/)) {
+    const match = entry.replace(/^\uFEFF/, "").match(/^\d{4}-\d{2}-\d{2}T\S+\s(.*)$/);
+    const content = match ? match[1] : entry;
+    if (!seenRun) {
+      if (content.includes("blood run -- auto-release")) {
+        seenRun = true;
+      }
+      continue;
+    }
+    if (!started) {
+      if (content.includes("##[endgroup]")) {
+        started = true;
+      }
+      continue;
+    }
+    if (content.startsWith("Post job cleanup.")) {
+      break;
+    }
+    if (content.startsWith("##[")) {
+      continue;
+    }
+    const cleaned = content.replace(/\x1b\[[0-9;]*m/g, "").trim();
+    if (cleaned) {
+      lines.push(cleaned);
+    }
+  }
+  return lines;
+}
+
+async function workflowJobProgress(run, env) {
+  const headers = {
+    Accept: "application/vnd.github+json",
+    Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+    "User-Agent": "tool-registry",
+  };
+  let step = "";
+  let lines = [];
+  try {
+    const jobsResponse = await fetch(
+      `${GITHUB_API}/repos/${REGISTRY_REPO}/actions/runs/${run.id}/jobs?per_page=20`,
+      { headers },
+    );
+    if (!jobsResponse.ok) {
+      return { step, lines };
+    }
+    const jobs = (await jobsResponse.json()).jobs || [];
+    const job = jobs.find((item) => item.status === "in_progress") || jobs[0];
+    if (!job) {
+      return { step, lines };
+    }
+    for (const item of job.steps || []) {
+      if (item.status === "in_progress") {
+        step = item.name;
+      }
+    }
+    const logsResponse = await fetch(
+      `${GITHUB_API}/repos/${REGISTRY_REPO}/actions/jobs/${job.id}/logs`,
+      { headers, redirect: "manual" },
+    );
+    let raw = "";
+    if (logsResponse.status >= 300 && logsResponse.status < 400) {
+      const location = logsResponse.headers.get("location");
+      if (location) {
+        const logResponse = await fetch(location);
+        if (logResponse.ok) {
+          raw = await logResponse.text();
+        }
+      }
+    } else if (logsResponse.ok) {
+      raw = await logsResponse.text();
+    }
+    if (raw) {
+      lines = relevantLogLines(raw);
+    }
+  } catch {
+    // Progress details are best-effort.
+  }
+  return { step, lines };
+}
+
 async function reviewStatus(url, env) {
   const name = cleanField(url.searchParams.get("name"));
   if (!PACKAGE_NAME.test(name)) {
@@ -138,7 +222,7 @@ async function reviewStatus(url, env) {
   }
   const run = await latestReviewRun(name, env);
   if (!run) {
-    return Response.json({ ok: true, status: "idle", run_url: "" });
+    return Response.json({ ok: true, status: "idle", run_url: "", step: "", log: [] });
   }
   let status = "queued";
   if (run.status === "in_progress") {
@@ -146,7 +230,14 @@ async function reviewStatus(url, env) {
   } else if (run.status === "completed") {
     status = run.conclusion === "success" ? "approved" : "blocked";
   }
-  return Response.json({ ok: true, status, run_url: run.html_url || "" });
+  let step = "";
+  let log = [];
+  if (run.status === "in_progress" || run.status === "completed") {
+    const progress = await workflowJobProgress(run, env);
+    step = progress.step;
+    log = progress.lines;
+  }
+  return Response.json({ ok: true, status, run_url: run.html_url || "", step, log });
 }
 
 async function ciInProgress(repo, env) {
